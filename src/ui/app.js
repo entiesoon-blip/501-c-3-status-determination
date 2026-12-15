@@ -1,4 +1,4 @@
-import { evaluateCompliance } from '../engine/calculator.js';
+import { evaluateCompliance, createDefaultState } from '../engine/calculator.js';
 import { PRESETS } from '../engine/presets.js';
 import {
   loadSavedState,
@@ -226,11 +226,34 @@ document.getElementById('btn-print-report').addEventListener('click', () => {
   window.print();
 });
 
+document.getElementById('btn-new-workspace').addEventListener('click', () => {
+  const hasData = state.rows.length > 0 || (state.org.name && state.org.name.trim() !== '');
+  if (
+    hasData &&
+    !window.confirm(
+      'Start a new blank workspace? Unsaved changes will be cleared (click Save JSON first if you want to keep your current work).'
+    )
+  ) {
+    return;
+  }
+  const fresh = createDefaultState();
+  fresh.org.name = '';
+  state = fresh;
+  aiSession.preview = null;
+  aiSession.error = '';
+  aiSession.filePayload = null;
+  aiSession.pastedText = '';
+  aiSession.taxYear = fresh.org.taxYear;
+  activeTab = 'intake';
+  render(false);
+  showToast('Started a new blank workspace');
+});
+
 document.getElementById('btn-reset-baseline').addEventListener('click', () => {
   state = PRESETS[0].build();
   activeTab = 'dashboard';
   render(false);
-  showToast('Reset to Google Sheet Baseline');
+  showToast('Loaded sample data (A & b)');
 });
 
 // Delegated click actions inside main container
@@ -316,14 +339,7 @@ mainEl.addEventListener('click', async (e) => {
   if (!btn) return;
   const action = btn.dataset.action;
 
-  if (action === 'load-preset') {
-    const preset = PRESETS.find((p) => p.id === btn.dataset.preset);
-    if (preset) {
-      state = preset.build();
-      render(false);
-      showToast(`Loaded scenario: ${preset.name}`);
-    }
-  } else if (action === 'add-row') {
+  if (action === 'add-row') {
     state.rows.push({
       id: `row_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       name: '',

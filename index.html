@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>501(c)(3) Public Charity vs. Private Foundation — IRS Form 990 Schedule A Engine</title>
-  <link rel="stylesheet" href="./styles.css?v=20261214a" />
+  <link rel="stylesheet" href="./styles.css?v=20261214b" />
 </head>
 <body>
   <div id="app-shell">
@@ -21,6 +21,7 @@
           <span id="header-org-pill" class="org-pill"></span>
           <span id="header-status-pill" class="status-pill"></span>
           <div class="btn-group">
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-new-workspace" title="Start a new blank organization workspace">+ New</button>
             <button type="button" class="btn btn-secondary btn-sm" id="btn-import-sheet-csv" title="Import CSV exported from Google Sheet Public Support Calculator">Import Sheet CSV</button>
             <button type="button" class="btn btn-secondary btn-sm" id="btn-export-csv" title="Export Donor & Payor Ledger as CSV">Export CSV</button>
             <button type="button" class="btn btn-secondary btn-sm" id="btn-import-json" title="Load saved JSON workspace">Load JSON</button>
@@ -46,7 +47,7 @@
     <footer class="app-footer no-print">
       <div class="footer-inner">
         <span>100% Client-Side • Data stays in your browser (`localStorage`). Informational compliance tool — consult exempt-organizations tax counsel for formal IRS filings.</span>
-        <button type="button" class="link-btn" id="btn-reset-baseline">Reset to Google Sheet Baseline</button>
+        <button type="button" class="link-btn" id="btn-reset-baseline">Load Sample Data (A &amp; b)</button>
       </div>
     </footer>
 
@@ -61,6 +62,6 @@
     <div id="toast" class="toast no-print" role="status" aria-live="polite"></div>
   </div>
 
-  <script type="module" src="./src/ui/app.js?v=20261214a"></script>
+  <script type="module" src="./src/ui/app.js?v=20261214b"></script>
 </body>
 </html>

@@ -85,7 +85,7 @@ export function renderLedger(state, audit) {
       <div class="ledger-list">
         ${
           audit.rows.length === 0
-            ? `<div class="ledger-empty">No rows yet. Click "+ Add Contributor / Payor" or load a preset from the Dashboard.</div>`
+            ? `<div class="ledger-empty">No rows yet. Click "+ Add Contributor / Payor" or use the AI Worksheet Importer.</div>`
             : audit.rows
                 .map((r, idx) => {
                   const rowState = state.rows[idx];
