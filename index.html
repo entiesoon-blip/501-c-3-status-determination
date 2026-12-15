@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>501(c)(3) Public Charity vs. Private Foundation — IRS Form 990 Schedule A Engine</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="app-shell">
+    <header class="topbar no-print">
+      <div class="topbar-inner">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">990-A</div>
+          <div>
+            <h1>501(c)(3) Public Charity Compliance Engine</h1>
+            <p class="brand-sub">IRS Form 990 Schedule A • IRC §§ 508(b), 509(a)(1)–(4), 170(b)(1)(A), 507(d)(2) &amp; 4946</p>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <span id="header-org-pill" class="org-pill"></span>
+          <span id="header-status-pill" class="status-pill"></span>
+          <div class="btn-group">
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-import-sheet-csv" title="Import CSV exported from Google Sheet Public Support Calculator">Import Sheet CSV</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-export-csv" title="Export Donor & Payor Ledger as CSV">Export CSV</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-import-json" title="Load saved JSON workspace">Load JSON</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-export-json" title="Save workspace as JSON">Save JSON</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-print-report" title="Print or Save PDF Schedule A Compliance Memo">Print / PDF Memo</button>
+          </div>
+        </div>
+      </div>
+
+      <nav class="tabbar" role="tablist" aria-label="Primary Sections">
+        <button type="button" class="tab-btn active" data-tab="dashboard" role="tab" aria-selected="true">Dashboard</button>
+        <button type="button" class="tab-btn" data-tab="intake" role="tab" aria-selected="false">Org &amp; Safe Harbors</button>
+        <button type="button" class="tab-btn" data-tab="ledger" role="tab" aria-selected="false">Donor &amp; Payor Ledger</button>
+        <button type="button" class="tab-btn" data-tab="adjustments" role="tab" aria-selected="false">Other Support &amp; 10% F&amp;C</button>
+        <button type="button" class="tab-btn" data-tab="schedules" role="tab" aria-selected="false">Schedule A (Part II &amp; III)</button>
+        <button type="button" class="tab-btn" data-tab="guide" role="tab" aria-selected="false">IRC § 4946 &amp; Rules Guide</button>
+      </nav>
+    </header>
+
+    <main id="main-content" class="main-container no-print" aria-live="polite"></main>
+
+    <footer class="app-footer no-print">
+      <div class="footer-inner">
+        <span>100% Client-Side • Data stays in your browser (`localStorage`). Informational compliance tool — consult exempt-organizations tax counsel for formal IRS filings.</span>
+        <button type="button" class="link-btn" id="btn-reset-baseline">Reset to Google Sheet Baseline</button>
+      </div>
+    </footer>
+
+    <!-- Hidden file inputs -->
+    <input type="file" id="file-input-json" accept=".json,application/json" hidden />
+    <input type="file" id="file-input-csv" accept=".csv,text/csv" hidden />
+
+    <!-- Printable Schedule A Report -->
+    <section id="print-report" class="print-only"></section>
+
+    <!-- Toast notification -->
+    <div id="toast" class="toast no-print" role="status" aria-live="polite"></div>
+  </div>
+
+  <script type="module" src="./src/ui/app.js"></script>
+</body>
+</html>

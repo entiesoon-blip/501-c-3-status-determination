@@ -1,0 +1,242 @@
+import { evaluateCompliance, createDefaultState } from '../src/engine/calculator.js';
+import { PRESETS } from '../src/engine/presets.js';
+
+let passed = 0;
+let failed = 0;
+
+function assert(condition, msg) {
+  if (condition) {
+    passed++;
+    print(`  ✓ ${msg}`);
+  } else {
+    failed++;
+    print(`  ✗ FAIL: ${msg}`);
+  }
+}
+
+function assertClose(actual, expected, msg, eps = 1e-6) {
+  assert(Math.abs(actual - expected) <= eps, `${msg} (actual=${actual}, expected=${expected})`);
+}
+
+function testGroup(title, fn) {
+  print(`\n[${title}]`);
+  fn();
+}
+
+// 1. Baseline Google Sheet Preset
+testGroup('1. Google Sheet Sample (A & b)', () => {
+  const s = PRESETS.find((p) => p.id === 'sheet_baseline').build();
+  const res = evaluateCompliance(s);
+  assertClose(res.partII.line11, 1000, 'Part II denominator = $1,000');
+  assertClose(res.partII.line5, 960, 'Part II 2% cap excess = $960');
+  assertClose(res.partII.line14, 0.04, 'Part II public support % = 4%');
+  assertClose(res.partIII.line15, 1.0, 'Part III public support % = 100%');
+  assert(res.master.status === 'PUBLIC_CHARITY_509A2', 'Master status = PUBLIC_CHARITY_509A2');
+});
+
+// 2. Exact 33 1/3% Boundary Tests (Part II >= 1/3 vs Part III > 1/3 and <= 1/3)
+testGroup('2. Exact 33 1/3% Statutory Boundary Rules', () => {
+  // Part II at exact 1/3: e.g., $100,000 small-dollar + $200,000 investment => 100k/300k = 1/3
+  const s2 = createDefaultState();
+  s2.rows = [{ id: '1', name: 'Small', type: 'small_dollar_public', years: [20000, 20000, 20000, 20000, 20000], lifetimeGiving: 100000 }];
+  s2.adjustments.investmentIncome = [40000, 40000, 40000, 40000, 40000];
+  const r2 = evaluateCompliance(s2);
+  assert(r2.partII.line16aMet === true, 'Part II passes at exact 1/3 (>= 33.333...%)');
+  assert(r2.partIII.line19aMet === false, 'Part III FAILS at exact 1/3 (must be strictly > 33.333...%)');
+  assert(r2.master.status === 'PUBLIC_CHARITY_509A1', 'Master status resolves to 509(a)(1)');
+
+  // Part III investment test passes at exact 1/3 (<= 1/3) when public support > 1/3
+  const s3 = createDefaultState();
+  s3.rows = [
+    { id: '1', name: 'Public Admissions (<$5k/1%)', type: 'small_dollar_program_fee', years: [40000, 40000, 40000, 40000, 40000], lifetimeGiving: 0 },
+  ];
+  s3.adjustments.investmentIncome = [20000, 20000, 20000, 20000, 20000];
+  const r3 = evaluateCompliance(s3);
+  assertClose(r3.partIII.line15, 2 / 3, 'Part III public support = 66.67%');
+  assertClose(r3.partIII.line17, 1 / 3, 'Part III investment ratio = exact 1/3');
+  assert(r3.partIII.line19aMet === true, 'Part III passes investment ceiling at exact 1/3 (<= 33.333...%)');
+  assert(r3.master.status === 'PUBLIC_CHARITY_509A2', 'Master status resolves to 509(a)(2)');
+});
+
+// 3. Regression: No Double-Counting of Disqualified Person Service Fees (Part III Ln 7a vs 7b)
+testGroup('3. Bug Regression: No Double-Counting DQ Service Fees', () => {
+  const s = createDefaultState();
+  s.rows = [
+    { id: 'dq', name: 'Founder Corp', type: 'program_fee', isInsider: true, years: [20000, 0, 0, 0, 0], lifetimeGiving: 0 },
+    { id: 'pub', name: 'Public Small', type: 'small_dollar_public', years: [20000, 0, 0, 0, 0], lifetimeGiving: 20000 },
+  ];
+  const res = evaluateCompliance(s);
+  assertClose(res.partIII.line7a, 20000, 'Line 7a excludes 100% of DQ service fee ($20,000)');
+  assertClose(res.partIII.line7b, 0, 'Line 7b is $0 (does NOT double-count DQ service fee!)');
+  assertClose(res.partIII.line8, 20000, 'Numerator = $20,000 (not $5,000 or negative)');
+  assertClose(res.partIII.line15, 0.5, 'Part III public support = 50%');
+});
+
+// 4. Family Attribution & >35% Entity Propagation
+testGroup('4. Family & >35% Entity Attribution Grouping', () => {
+  const s = PRESETS.find((p) => p.id === 'family_attribution_trap').build();
+  const res = evaluateCompliance(s);
+  // Total Part II denominator: 100k (Marcus) + 75k (Claire) + 80k (Small Dollar) = 255k -> 2% cap = $5,100
+  assertClose(res.partII.line11, 255000, 'Part II denominator = $255,000');
+  assertClose(res.partII.twoPercentCap, 5100, 'Part II 2% cap = $5,100');
+  // Marcus (100k) + Claire (75k) = 175k combined -> ONE $5,100 cap -> excess = 169,900
+  assertClose(res.partII.line5, 169900, 'Combined family group gets ONE 2% cap ($169,900 excess)');
+  // Vance Advisory LLC is in same attribution group -> inherits DQ status!
+  const llcRow = res.rows.find((r) => r.id === 'r3');
+  assert(llcRow.isDisqualifiedPerson === true, 'Vance Advisory LLC inherits Disqualified Person status');
+  assertClose(res.partIII.line7a, 100000 + 75000 + 125000, 'Line 7a excludes all 3 Vance Family/LLC rows ($300,000)');
+  // Independent Corporate Partner: $18k/yr; annual Line 13 = 20k+15k+25k+12k+18k=90k in Y1... so 1% < $5k -> $5k/yr cap -> $13k*5 = $65k excess
+  assertClose(res.partIII.line7b, 65000, 'Line 7b excludes only non-DQ Independent Partner excess ($65,000)');
+});
+
+// 5. Historical Substantial Contributor Lock-In & § 507(d)(2)(C) 10-Year Termination
+testGroup('5. Historical SC Lock-In & § 507(d)(2)(C) Termination', () => {
+  const s = createDefaultState();
+  s.org.priorHistoricalContributions = 1000000;
+  s.rows = [
+    { id: 'old_sc', name: 'Early Angel', type: 'donation', priorSubstantialContributor: true, years: [0, 0, 0, 0, 0], lifetimeGiving: 6000 },
+    { id: 'relieved', name: 'Exited Angel', type: 'donation', priorSubstantialContributor: true, terminated507d2C: true, years: [100, 0, 0, 0, 0], lifetimeGiving: 6000 },
+    { id: 'small', name: 'Public', type: 'small_dollar_public', years: [10000, 10000, 10000, 10000, 10000], lifetimeGiving: 50000 },
+  ];
+  const res = evaluateCompliance(s);
+  const oldSc = res.rows.find((r) => r.id === 'old_sc');
+  const relieved = res.rows.find((r) => r.id === 'relieved');
+  assert(oldSc.isSubstantialContributor === true, 'Prior SC remains SC despite dilution below 2%');
+  assert(oldSc.isDisqualifiedPerson === true, 'Prior SC remains Disqualified Person');
+  assert(relieved.isSubstantialContributor === false, '§ 507(d)(2)(C) terminates SC status after 10-yr relief');
+  assert(relieved.isDisqualifiedPerson === false, 'Terminated SC is no longer a Disqualified Person');
+});
+
+// 6. Part II Line 9 vs Part III Line 10b UBTI Divergence
+testGroup('6. Part II Ln 9 vs Part III Ln 10b UBTI Divergence', () => {
+  const s = createDefaultState();
+  s.rows = [
+    { id: '1', name: 'Admissions', type: 'program_fee', years: [20000, 20000, 20000, 20000, 20000], lifetimeGiving: 0 },
+  ];
+  // Pre-1975 unrelated business (counts in Part II Ln 9, excluded from Part III Ln 10b)
+  s.adjustments.ubtiPartII = [40000, 40000, 40000, 40000, 40000];
+  s.adjustments.ubtiPartIII = [0, 0, 0, 0, 0];
+  const res = evaluateCompliance(s);
+  assertClose(res.partII.line9, 200000, 'Part II Ln 9 includes sporadic/pre-1975 UBTI');
+  assertClose(res.partIII.line10b, 0, 'Part III Ln 10b excludes pre-July 1, 1975 UBTI');
+  assertClose(res.partIII.line17, 0, 'Part III Test 2 investment+UBTI = 0%');
+});
+
+// 7. 509(a)(2)/(3) Grant vs Private Foundation Grant vs Earmarked Gov Grant
+testGroup('7. Public Charity Grants, PF Grants & Earmarking', () => {
+  const s = createDefaultState();
+  s.rows = [
+    { id: 'pc2', name: '509(a)(2) Org', type: 'pc_509a2_or_a3_grant', years: [20000, 20000, 20000, 20000, 20000], lifetimeGiving: 100000 },
+    { id: 'pf', name: 'Private Fdn', type: 'private_foundation_grant', years: [20000, 20000, 20000, 20000, 20000], lifetimeGiving: 100000 },
+    { id: 'ear', name: 'Earmarked Gov', type: 'gov_grant', isEarmarked: true, years: [20000, 20000, 20000, 20000, 20000], lifetimeGiving: 100000 },
+    { id: 'pub', name: 'Public Small', type: 'small_dollar_public', years: [20000, 20000, 20000, 20000, 20000], lifetimeGiving: 100000 },
+  ];
+  const res = evaluateCompliance(s);
+  const pc2Row = res.rows.find((r) => r.id === 'pc2');
+  const pfRow = res.rows.find((r) => r.id === 'pf');
+  assert(pc2Row.isSubstantialContributor === false, '509(a)(2)/(3) org is NOT a Substantial Contributor (§ 1.507-6(a)(2))');
+  assert(pfRow.isSubstantialContributor === true, 'Private Foundation IS a Substantial Contributor (> $5k & > 2%)');
+  // Denominator = 400k -> 2% cap = 8k. pc2 (100k), pf (100k), ear (100k) all capped -> excess = 3 * 92k = 276k
+  assertClose(res.partII.line5, 276000, '509(a)(2)/(3), PF, and earmarked Gov grants all capped at 2% in Part II');
+  assert(res.alerts.some((a) => a.code === 'EARMARKED_GRANT_CAPPED'), 'Emits earmarked grant alert');
+});
+
+// 8. Unusual Grant 4-Factor Test (Qualified vs Disqualified)
+testGroup('8. Unusual Grant 4-Factor Test', () => {
+  const s = createDefaultState();
+  s.rows = [
+    {
+      id: 'ug_ok',
+      name: 'Estate of Jane Doe',
+      type: 'unusual_grant',
+      years: [0, 0, 500000, 0, 0],
+      lifetimeGiving: 500000,
+      unusualGrantCriteria: { disinterestedParty: true, attractedByPublicNature: true, unusualAndUnexpected: true, adverseImpactIfIncluded: true },
+    },
+    { id: 'pub', name: 'Public Small', type: 'small_dollar_public', years: [10000, 10000, 10000, 10000, 10000], lifetimeGiving: 50000 },
+  ];
+  const ok = evaluateCompliance(s);
+  assertClose(ok.exclusions.unusualGrants, 500000, 'Qualified Unusual Grant excluded ($500,000)');
+  assertClose(ok.partII.line11, 50000, 'Part II denominator excludes qualified unusual grant ($50,000)');
+  assertClose(ok.partII.line14, 1.0, 'Part II public support remains 100%');
+
+  // Now fail 1 factor -> reclassified as Donation!
+  s.rows[0].unusualGrantCriteria.unusualAndUnexpected = false;
+  const bad = evaluateCompliance(s);
+  assertClose(bad.exclusions.unusualGrants, 0, 'Disqualified unusual grant no longer excluded');
+  assertClose(bad.partII.line11, 550000, 'Disqualified unusual grant enters denominator ($550,000)');
+  assert(bad.alerts.some((a) => a.code === 'UNUSUAL_GRANT_DISQUALIFIED'), 'Emits unusual grant disqualification warning');
+});
+
+// 9. Part II Gross-Receipts Anti-Abuse Bar (§ 1.170A-9(f)(7)(iii))
+testGroup('9. Part II Gross-Receipts Anti-Abuse Bar', () => {
+  const s = PRESETS.find((p) => p.id === 'part_ii_anti_abuse').build();
+  const res = evaluateCompliance(s);
+  assertClose(res.partII.line14, 1.0, 'Raw Part II math equals 100%');
+  assert(res.partII.antiAbuseBarred === true, '§ 1.170A-9(f)(7)(iii) bars Part II qualification');
+  assert(res.partII.classification === 'BARRED_GROSS_RECEIPTS', 'Part II classification = BARRED_GROSS_RECEIPTS');
+  assert(res.master.status === 'PUBLIC_CHARITY_509A2', 'Falls through cleanly to § 509(a)(2) (Part III)');
+});
+
+// 10. Safe Harbors: First 5 Years, Prior-Year Grace Period, 10% F&C, and Part I Per Se
+testGroup('10. Safe Harbors, 10% F&C, Part I & Private Foundation', () => {
+  // Prior-year grace period
+  const tipping = PRESETS.find((p) => p.id === 'tipping_grace_period').build();
+  const rTip = evaluateCompliance(tipping);
+  assert(rTip.master.status === 'PUBLIC_CHARITY_PRIOR_YEAR_SAFE_HARBOR', 'Prior-year safe harbor preserves public charity status for 1 year');
+  assert(rTip.alerts.some((a) => a.code === 'TIPPING_GRACE_PERIOD_WARNING'), 'Emits urgent tipping warning');
+
+  // 2 consecutive failures -> Conditional 10% F&C (since 26.28% >= 10%)
+  tipping.org.priorYearPartIIPct = 0.25;
+  const rCondTip = evaluateCompliance(tipping);
+  assert(rCondTip.master.status === 'CONDITIONAL_10_PERCENT_FC', '26.28% after failing prior-year drops to Conditional 10% F&C');
+
+  // Drop below 10% floor -> Statutory Private Foundation
+  tipping.rows[0].years = [2000, 2000, 2000, 2000, 2000];
+  tipping.rows[0].lifetimeGiving = 10000;
+  const rFail = evaluateCompliance(tipping);
+  assert(rFail.master.status === 'PRIVATE_FOUNDATION', 'Two consecutive failures below 10% -> Private Foundation');
+
+  // 10% Facts & Circumstances
+  const fcState = createDefaultState();
+  fcState.rows = [
+    { id: 'p', name: 'Public', type: 'small_dollar_public', years: [20000, 0, 0, 0, 0], lifetimeGiving: 20000 },
+    { id: 'd', name: 'Mega Donor', type: 'donation', years: [80000, 0, 0, 0, 0], lifetimeGiving: 80000 },
+  ];
+  // 20k + 2k = 22k / 100k = 22%
+  const rCond = evaluateCompliance(fcState);
+  assert(rCond.master.status === 'CONDITIONAL_10_PERCENT_FC', '22% without checklist = CONDITIONAL_10_PERCENT_FC');
+  fcState.factsAndCircumstances.continuousPublicProgram = true;
+  fcState.factsAndCircumstances.representativeGoverningBody = true;
+  const rFcPass = evaluateCompliance(fcState);
+  assert(rFcPass.master.status === 'PUBLIC_CHARITY_10_PERCENT_FC', '22% with mandatory gate + factor = PUBLIC_CHARITY_10_PERCENT_FC');
+
+  // First 5 Years
+  rFail.org.withinFirst5Years = true;
+  assert(evaluateCompliance(rFail).master.status === 'PUBLIC_CHARITY_FIRST_5_YEARS', 'First 5 years overrides support test failure');
+
+  // Part I Per Se
+  rFail.org.withinFirst5Years = false;
+  rFail.org.partICategory = 'school';
+  assert(evaluateCompliance(rFail).master.status === 'PUBLIC_CHARITY_PART_I', 'Part I School short-circuits to PUBLIC_CHARITY_PART_I');
+});
+
+// 11. Multi-Year Part III Major Payor Check (Years 1-4 not ignored!)
+testGroup('11. Part III Line 7b Checks All 5 Years (Not Only Year 5)', () => {
+  const s = createDefaultState();
+  s.rows = [
+    { id: 'c', name: 'Client Y1 Spike', type: 'program_fee', years: [15000, 0, 0, 0, 0], lifetimeGiving: 0 },
+    { id: 'pub', name: 'General Public', type: 'program_fee', years: [10000, 10000, 10000, 10000, 10000], lifetimeGiving: 0 },
+  ];
+  const res = evaluateCompliance(s);
+  // Year 1 total support = $25k -> 1% = $250 -> ceiling = $5,000 -> Year 1 excess = $15k - $5k = $10k
+  // General public Year 1..5 = $10k/yr -> excess = $5k/yr * 5 = $25k
+  assertClose(res.partIII.line7b, 10000 + 25000, 'Part III Line 7b catches Year 1 excess ($10,000) plus General Public excess ($25,000)');
+});
+
+print(`\n========================================`);
+print(`Total Passed: ${passed} | Failed: ${failed}`);
+print(`========================================`);
+if (failed > 0) {
+  throw new Error(`${failed} unit test(s) failed`);
+}
