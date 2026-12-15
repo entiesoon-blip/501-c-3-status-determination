@@ -115,24 +115,24 @@ export const REVENUE_TYPES = {
   pc_170_grant: {
     id: 'pc_170_grant',
     group: 'Contributions & Grants (Part II Ln 1 / Part III Ln 1)',
-    label: 'Public Charity Grant — § 170(b)(1)(A)(vi) (Donative / Community Fdn / DAF) — Exempt from 2% Cap',
+    label: 'Public Charity Grant — § 170(b)(1)(A)(vi) (Part I Box 7 • Community Fdn / DAF / Donative — Exempt from 2% Cap)',
     shortLabel: '170(b)(1)(A)(vi) Grant',
     sheetLabel: 'Public Charity Grant (170(b)(1)(A)(vi))',
     kind: 'contribution',
     subjectToPartIICap: false, // unless earmarked!
     eligibleForSC: false,
-    help: 'Grants from donative public charities (Schedule A Part I, Line 7 — e.g., Community Foundations, United Way, discretionary DAF sponsors). 100% exempt from Part II 2% cap unless legally earmarked as a pass-through by an outside donor.',
+    help: 'Use when the granting charity checks Box 7 on its Form 990 Schedule A Part I (or its IRS determination letter cites § 170(b)(1)(A)(vi) — e.g., Community Foundations, United Way, Fidelity/Schwab DAFs). 100% exempt from Part II 2% cap unless legally earmarked as a pass-through.',
   },
   pc_509a2_or_a3_grant: {
     id: 'pc_509a2_or_a3_grant',
     group: 'Contributions & Grants (Part II Ln 1 / Part III Ln 1)',
-    label: 'Public Charity Grant — § 509(a)(2)/(3) (Fee-for-Service / Supporting Org) — 2% Capped in Part II',
+    label: 'Public Charity Grant — § 509(a)(2)/(3) (Part I Box 10 or 12 • Fee-for-Service / Supporting Org — 2% Capped)',
     shortLabel: '509(a)(2)/(3) Grant',
     sheetLabel: 'Public Charity Grant (509(a)(2)/(3))',
     kind: 'contribution',
     subjectToPartIICap: true,
     eligibleForSC: false, // Treas. Reg. § 1.507-6(a)(2) excludes 509(a)(1),(2),(3) from Substantial Contributor!
-    help: 'Grants from § 509(a)(2) fee-for-service charities (Part I, Line 10) or § 509(a)(3) supporting orgs (Line 12). Exempt from § 507(d)(2) Substantial Contributor status (§ 1.507-6(a)(2)), BUT still capped at 2% in Schedule A Part II.',
+    help: 'Use when the grantor checks Box 10 (§ 509(a)(2) fee-for-service charity) or Box 12 (§ 509(a)(3) supporting org) on its Form 990 Schedule A Part I — or as the conservative default until you verify Box 7. Exempt from Substantial Contributor status (§ 1.507-6(a)(2)), but capped at 2% in Part II.',
   },
   private_foundation_grant: {
     id: 'private_foundation_grant',
