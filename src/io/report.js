@@ -64,7 +64,7 @@ export function renderPrintableReport(audit) {
             <td class="td-num">${fmtMoney(lifetime.twoPercentBenchmark)}</td>
             <td class="td-num">${fmtMoney(lifetime.totalContributions)}</td>
             <td class="td-num">2.00%</td>
-            <td>SC triggers if &gt; $5,000 AND &gt; 2%</td>
+            <td>Substantial Contributor triggers if &gt; $5,000 AND &gt; 2%</td>
           </tr>
         </tbody>
       </table>

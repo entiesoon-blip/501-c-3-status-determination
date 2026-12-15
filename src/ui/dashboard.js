@@ -94,7 +94,7 @@ export function renderDashboard(state, audit) {
       <div class="kpi-card">
         <div>
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-            <span class="kpi-label">Lifetime 2% SC Benchmark</span>
+            <span class="kpi-label">Lifetime 2% Substantial Contributor Benchmark</span>
             <span class="badge badge-info">IRC § 507(d)(2)</span>
           </div>
           <div class="kpi-value num">${fmtMoney(lifetime.twoPercentBenchmark)}</div>

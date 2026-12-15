@@ -36,7 +36,7 @@ export function renderLedger(state, audit) {
                     : `<span class="badge badge-success">Non-DQ</span>`;
 
                   const scBadge = r.isSubstantialContributor
-                    ? `<span class="badge badge-warning">Subst. Contrib.</span>`
+                    ? `<span class="badge badge-warning">Substantial Contributor</span>`
                     : '';
 
                   const excessBits = [];
@@ -128,9 +128,9 @@ export function renderLedger(state, audit) {
                             <input type="checkbox" data-row-bool="isInsider" data-idx="${idx}" ${rowState.isInsider ? 'checked' : ''} />
                             Insider / Trustee
                           </label>
-                          <label class="mini-check" title="Donor exceeded >$5,000 and >2% in any prior tax year (Once SC, Always SC)">
+                          <label class="mini-check" title="Donor exceeded >$5,000 and >2% in any prior tax year (Once a Substantial Contributor, always a Substantial Contributor)">
                             <input type="checkbox" data-row-bool="priorSubstantialContributor" data-idx="${idx}" ${rowState.priorSubstantialContributor ? 'checked' : ''} />
-                            Prior SC
+                            Prior Substantial Contributor
                           </label>
                           ${
                             rowState.priorSubstantialContributor || r.isSubstantialContributor
