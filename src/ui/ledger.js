@@ -8,6 +8,16 @@ export function renderLedger(state, audit) {
     (i) => `Yr ${i + 1} (${Number(org.taxYear) - 4 + i})`
   );
 
+  const revenueGroups = [];
+  for (const rt of Object.values(REVENUE_TYPES)) {
+    let grp = revenueGroups.find((g) => g.label === rt.group);
+    if (!grp) {
+      grp = { label: rt.group, items: [] };
+      revenueGroups.push(grp);
+    }
+    grp.items.push(rt);
+  }
+
   return `
     <section class="card">
       <div class="card-header">
@@ -53,7 +63,17 @@ export function renderLedger(state, audit) {
                     excessBits.push('Unusual Grant Failed 4-Factor Test');
                   }
 
-                  return `
+                  const revenueGroups = [];
+  for (const rt of Object.values(REVENUE_TYPES)) {
+    let grp = revenueGroups.find((g) => g.label === rt.group);
+    if (!grp) {
+      grp = { label: rt.group, items: [] };
+      revenueGroups.push(grp);
+    }
+    grp.items.push(rt);
+  }
+
+  return `
                     <article class="ledger-item" data-row-index="${idx}">
                       <div class="ledger-item-top">
                         <div class="ledger-field">
@@ -64,10 +84,18 @@ export function renderLedger(state, audit) {
                         <div class="ledger-field">
                           <label for="row-type-${idx}">Payment / Revenue Type</label>
                           <select id="row-type-${idx}" data-row-field="type" data-idx="${idx}">
-                            ${Object.values(REVENUE_TYPES)
+                            ${revenueGroups
                               .map(
-                                (rt) =>
-                                  `<option value="${escapeHtml(rt.id)}" ${rowState.type === rt.id ? 'selected' : ''}>${escapeHtml(rt.label)}</option>`
+                                (grp) => `
+                              <optgroup label="${escapeHtml(grp.label)}">
+                                ${grp.items
+                                  .map(
+                                    (rt) =>
+                                      `<option value="${escapeHtml(rt.id)}" ${rowState.type === rt.id ? 'selected' : ''}>${escapeHtml(rt.label)}</option>`
+                                  )
+                                  .join('')}
+                              </optgroup>
+                            `
                               )
                               .join('')}
                           </select>
@@ -81,6 +109,10 @@ export function renderLedger(state, audit) {
                         <div class="ledger-delete-wrap">
                           <button type="button" class="btn btn-danger-ghost btn-sm" data-action="delete-row" data-idx="${idx}" title="Remove row" aria-label="Remove row ${idx + 1}">✕ Remove</button>
                         </div>
+                      </div>
+
+                      <div class="ledger-type-hint">
+                        <strong>Rule:</strong> ${escapeHtml((REVENUE_TYPES[rowState.type] || r.typeMeta).help)}
                       </div>
 
                       <div class="ledger-amounts-grid">
@@ -142,9 +174,9 @@ export function renderLedger(state, audit) {
                           }
                           ${
                             showEarmark
-                              ? `<label class="mini-check" title="Treas. Reg. § 1.170A-9(f)(6)(v): Earmarked pass-through grants lose exemption from the 2% cap">
+                              ? `<label class="mini-check" title="Treas. Reg. § 1.170A-9(f)(6)(v): If the original donor legally directed the intermediary to pass these funds to your org, the 2% cap exemption is lost. Standard discretionary Donor-Advised Fund (DAF) grants are NOT earmarked.">
                                   <input type="checkbox" data-row-bool="isEarmarked" data-idx="${idx}" ${rowState.isEarmarked ? 'checked' : ''} />
-                                  Earmarked pass-through (2% capped)
+                                  Earmarked pass-through — original donor legally restricted funds to this org (loses 2% cap exemption; standard discretionary DAFs are not earmarked)
                                 </label>`
                               : ''
                           }

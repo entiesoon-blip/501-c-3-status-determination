@@ -732,6 +732,21 @@ tr.section-row td {
   align-items: flex-end;
 }
 
+.ledger-type-hint {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-muted);
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 5px;
+  padding: 5px 9px;
+}
+
+.ledger-type-hint strong {
+  color: var(--navy);
+}
+
 .ledger-item-footer {
   display: flex;
   flex-wrap: wrap;
