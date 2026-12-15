@@ -891,6 +891,58 @@ tr.section-row td {
   transform: translateY(0);
 }
 
+/* AI Worksheet Importer */
+.ai-key-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ai-key-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ai-dropzone {
+  border: 1.5px dashed var(--border-strong);
+  border-radius: 8px;
+  padding: 12px;
+  background: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ai-file-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 12.5px;
+}
+
+.ai-textarea {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  min-height: 92px;
+  width: 100%;
+  resize: vertical;
+  background: #ffffff;
+  color: var(--text);
+}
+
+.ai-textarea:focus {
+  outline: 2px solid rgba(29, 78, 216, 0.25);
+  border-color: var(--accent);
+}
+
 /* Print Styles */
 .print-only {
   display: none;

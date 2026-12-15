@@ -2,7 +2,17 @@
 
 A **100% client-side, zero-build static web application** built from an audited IRS Form 990 Schedule A Google Sheet to determine whether a § 501(c)(3) nonprofit organization qualifies as a **Public Charity** or defaults to **Private Foundation** status under **IRC § 508(b)** and **§ 509(a)**.
 
-> **Privacy First:** Runs entirely in your browser (`localStorage`). Zero backend servers, zero tracking, and no donor or financial data ever leaves your device.
+> **Privacy First:** Runs entirely in your browser (`localStorage`). Zero backend servers and zero tracking. When using the optional **AI Worksheet Importer**, uploaded worksheets are sent directly from your browser to Google's Gemini API (`generativelanguage.googleapis.com`) using your own Google AI Studio API key with `store: false`.
+
+---
+
+## Optional AI Worksheet Importer (BYOK)
+
+Under the **AI Worksheet Importer** tab, you can paste a **Google AI Studio API key** (stored only in your browser—never in this repository) and upload any **CSV, TSV, Excel (`.xlsx`), PDF, Word (`.docx`), screenshot (`.png`/`.jpg`/`.webp`), or pasted QuickBooks/CRM table**.
+
+- Uses the Gemini `v1` Interactions API (`gemini-4-hydrogen` default, with `store: false` and strict JSON Schema output) to aggregate transactions by donor/payor across the 5-year window and suggest Schedule A classifications.
+- Presents a mandatory **Review & Approve** screen before applying rows into the deterministic IRS calculator.
+- **Recommended Security Setup:** In Google AI Studio, restrict your key via HTTP referrer to `https://entiesoon-blip.github.io/*`. Per Google AI Studio terms, paid-tier API keys are not used for model training, whereas free-tier keys may be; consider coding donor names when using a free-tier key.
 
 ---
 

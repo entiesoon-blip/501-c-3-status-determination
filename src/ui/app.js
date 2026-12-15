@@ -8,14 +8,67 @@ import {
   parseSheetCsvIntoRows,
 } from '../io/storage.js';
 import { renderPrintableReport } from '../io/report.js';
+import {
+  analyzeWorksheetWithGemini,
+  readUploadedFileForAi,
+} from '../io/aiImporter.js';
 import { renderDashboard } from './dashboard.js';
 import { renderIntake } from './intake.js';
 import { renderLedger } from './ledger.js';
+import { renderAiImport } from './aiImport.js';
 import { renderAdjustments } from './adjustments.js';
 import { renderSchedules } from './schedules.js';
 import { renderGuide } from './guide.js';
 
+const AI_KEY_SESSION = 'irs990_gemini_key_session';
+const AI_KEY_LOCAL = 'irs990_gemini_key_local';
+
+function loadInitialAiKey() {
+  try {
+    const local = window.localStorage.getItem(AI_KEY_LOCAL);
+    if (local) return { apiKey: local, rememberKey: true };
+    const sess = window.sessionStorage.getItem(AI_KEY_SESSION);
+    if (sess) return { apiKey: sess, rememberKey: false };
+  } catch (_) {
+    // Ignore storage read errors
+  }
+  return { apiKey: '', rememberKey: false };
+}
+
+function persistAiKey(apiKey, rememberKey) {
+  try {
+    if (!apiKey) {
+      window.localStorage.removeItem(AI_KEY_LOCAL);
+      window.sessionStorage.removeItem(AI_KEY_SESSION);
+      return;
+    }
+    if (rememberKey) {
+      window.localStorage.setItem(AI_KEY_LOCAL, apiKey);
+      window.sessionStorage.removeItem(AI_KEY_SESSION);
+    } else {
+      window.sessionStorage.setItem(AI_KEY_SESSION, apiKey);
+      window.localStorage.removeItem(AI_KEY_LOCAL);
+    }
+  } catch (_) {
+    // Ignore storage errors
+  }
+}
+
 let state = loadSavedState();
+const initialKeyCfg = loadInitialAiKey();
+const aiSession = {
+  apiKey: initialKeyCfg.apiKey,
+  rememberKey: initialKeyCfg.rememberKey,
+  showKey: false,
+  model: 'gemini-4-hydrogen',
+  taxYear: Number(state.org.taxYear) || 2026,
+  userNotes: '',
+  pastedText: '',
+  filePayload: null,
+  loading: false,
+  error: '',
+  preview: null,
+};
 let activeTab = 'dashboard';
 let toastTimer = null;
 
@@ -52,6 +105,8 @@ function render(preserveFocus = false) {
     mainEl.innerHTML = renderIntake(state, audit);
   } else if (activeTab === 'ledger') {
     mainEl.innerHTML = renderLedger(state, audit);
+  } else if (activeTab === 'ai-import') {
+    mainEl.innerHTML = renderAiImport(state, aiSession);
   } else if (activeTab === 'adjustments') {
     mainEl.innerHTML = renderAdjustments(state, audit);
   } else if (activeTab === 'schedules') {
@@ -179,7 +234,84 @@ document.getElementById('btn-reset-baseline').addEventListener('click', () => {
 });
 
 // Delegated click actions inside main container
-mainEl.addEventListener('click', (e) => {
+function previewRowToLedgerRow(r) {
+  return {
+    id: r.id,
+    name: r.name,
+    type: r.type,
+    isInsider: Boolean(r.isInsider),
+    priorSubstantialContributor: Boolean(r.priorSubstantialContributor),
+    terminated507d2C: false,
+    isEarmarked: Boolean(r.isEarmarked),
+    attributionGroup: r.attributionGroup || '',
+    years: [...r.years],
+    lifetimeGiving: Number(r.lifetimeGiving) || 0,
+  };
+}
+
+mainEl.addEventListener('click', async (e) => {
+  const aiBtn = e.target.closest('[data-ai-action]');
+  if (aiBtn) {
+    const aiAction = aiBtn.dataset.aiAction;
+    if (aiAction === 'toggle-show-key') {
+      aiSession.showKey = !aiSession.showKey;
+      render(false);
+    } else if (aiAction === 'clear-key') {
+      aiSession.apiKey = '';
+      persistAiKey('', false);
+      render(false);
+      showToast('API key cleared from browser');
+    } else if (aiAction === 'clear-file') {
+      aiSession.filePayload = null;
+      aiSession.error = '';
+      render(false);
+    } else if (aiAction === 'discard-preview') {
+      aiSession.preview = null;
+      render(false);
+    } else if (aiAction === 'analyze') {
+      aiSession.loading = true;
+      aiSession.error = '';
+      render(false);
+      try {
+        aiSession.preview = await analyzeWorksheetWithGemini({
+          apiKey: aiSession.apiKey,
+          model: aiSession.model,
+          taxYear: aiSession.taxYear,
+          userNotes: aiSession.userNotes,
+          pastedText: aiSession.pastedText,
+          filePayload: aiSession.filePayload,
+        });
+        showToast(`Extracted ${aiSession.preview.rows.length} rows for review`);
+      } catch (err) {
+        aiSession.error = err.message || 'Failed to analyze worksheet.';
+      } finally {
+        aiSession.loading = false;
+        render(false);
+      }
+    } else if (aiAction === 'apply-replace' && aiSession.preview) {
+      const selected = aiSession.preview.rows.filter((r) => r.selected).map(previewRowToLedgerRow);
+      state.rows = selected;
+      if (aiSession.preview.orgName) state.org.name = aiSession.preview.orgName;
+      if (aiSession.preview.taxYear) state.org.taxYear = aiSession.preview.taxYear;
+      if (aiSession.preview.priorHistoricalContributions > 0) {
+        state.org.priorHistoricalContributions = aiSession.preview.priorHistoricalContributions;
+      }
+      state.adjustments = { ...state.adjustments, ...aiSession.preview.adjustments };
+      aiSession.preview = null;
+      activeTab = 'ledger';
+      render(false);
+      showToast(`Applied ${selected.length} rows and extracted totals`);
+    } else if (aiAction === 'apply-append' && aiSession.preview) {
+      const selected = aiSession.preview.rows.filter((r) => r.selected).map(previewRowToLedgerRow);
+      state.rows = [...state.rows, ...selected];
+      aiSession.preview = null;
+      activeTab = 'ledger';
+      render(false);
+      showToast(`Appended ${selected.length} rows to ledger`);
+    }
+    return;
+  }
+
   const btn = e.target.closest('[data-action]');
   if (!btn) return;
   const action = btn.dataset.action;
@@ -215,8 +347,53 @@ mainEl.addEventListener('click', (e) => {
 });
 
 // Delegated change/input handlers
-function handleFormUpdate(e) {
+async function handleFormUpdate(e) {
   const t = e.target;
+
+  // AI Importer controls
+  if (t.id === 'ai-file-input') {
+    const file = t.files?.[0];
+    if (!file) return;
+    aiSession.error = '';
+    try {
+      aiSession.filePayload = await readUploadedFileForAi(file);
+      showToast(`Loaded file: ${file.name}`);
+    } catch (err) {
+      aiSession.filePayload = null;
+      aiSession.error = err.message;
+    }
+    render(false);
+    return;
+  }
+  if (t.dataset.aiField) {
+    aiSession[t.dataset.aiField] = t.value;
+    if (t.dataset.aiField === 'apiKey') {
+      persistAiKey(aiSession.apiKey, aiSession.rememberKey);
+    }
+    render(true);
+    return;
+  }
+  if (t.dataset.aiBool) {
+    aiSession[t.dataset.aiBool] = Boolean(t.checked);
+    if (t.dataset.aiBool === 'rememberKey') {
+      persistAiKey(aiSession.apiKey, aiSession.rememberKey);
+    }
+    render(false);
+    return;
+  }
+  if (t.dataset.aiNum) {
+    aiSession[t.dataset.aiNum] = Number(t.value) || 2026;
+    render(true);
+    return;
+  }
+  if (t.dataset.aiToggleRow !== undefined && aiSession.preview) {
+    const rIdx = Number(t.dataset.aiToggleRow);
+    if (aiSession.preview.rows[rIdx]) {
+      aiSession.preview.rows[rIdx].selected = Boolean(t.checked);
+    }
+    render(false);
+    return;
+  }
 
   // Organization fields
   if (t.dataset.orgField) {

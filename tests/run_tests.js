@@ -1,5 +1,10 @@
 import { evaluateCompliance, createDefaultState } from '../src/engine/calculator.js';
 import { PRESETS } from '../src/engine/presets.js';
+import {
+  buildGeminiRequest,
+  extractTextFromInteractionResponse,
+  normalizeAiExtraction,
+} from '../src/io/aiImporter.js';
 
 let passed = 0;
 let failed = 0;
@@ -232,6 +237,90 @@ testGroup('11. Part III Line 7b Checks All 5 Years (Not Only Year 5)', () => {
   // Year 1 total support = $25k -> 1% = $250 -> ceiling = $5,000 -> Year 1 excess = $15k - $5k = $10k
   // General public Year 1..5 = $10k/yr -> excess = $5k/yr * 5 = $25k
   assertClose(res.partIII.line7b, 10000 + 25000, 'Part III Line 7b catches Year 1 excess ($10,000) plus General Public excess ($25,000)');
+});
+
+// 12. AI Worksheet Importer Payload, Response Parser & Normalizer
+testGroup('12. AI Worksheet Importer (Interactions API v1 & Normalizer)', () => {
+  const reqDoc = buildGeminiRequest({
+    model: 'gemini-4-hydrogen',
+    taxYear: 2026,
+    userNotes: 'Alice is board chair',
+    pastedText: 'Donor A, 2026, 5000',
+    filePayload: {
+      kind: 'document',
+      name: 'ledger.pdf',
+      mimeType: 'application/pdf',
+      base64: 'JVBERi0xLjQ=',
+    },
+  });
+  assert(reqDoc.model === 'gemini-4-hydrogen', 'Uses gemini-4-hydrogen');
+  assert(reqDoc.store === false, 'Sets store: false for privacy');
+  assert(reqDoc.response_format.type === 'text' && reqDoc.response_format.mime_type === 'application/json', 'Uses response_format JSON schema');
+  assert(reqDoc.input.some((p) => p.type === 'document' && p.mime_type === 'application/pdf' && p.data === 'JVBERi0xLjQ='), 'Encodes PDF inline document block');
+
+  const reqImg = buildGeminiRequest({
+    model: 'invalid-model',
+    taxYear: 2026,
+    filePayload: { kind: 'image', name: 'table.png', mimeType: 'image/png', base64: 'iVBORw0=' },
+  });
+  assert(reqImg.model === 'gemini-4-hydrogen', 'Falls back invalid model to gemini-4-hydrogen');
+  assert(reqImg.input.some((p) => p.type === 'image' && p.mime_type === 'image/png'), 'Encodes image block');
+
+  const extracted = extractTextFromInteractionResponse({
+    id: 'int_1',
+    status: 'completed',
+    steps: [
+      { type: 'thought', content: [] },
+      { type: 'model_output', content: [{ type: 'text', text: '{"ok":true}' }] },
+    ],
+  });
+  assert(extracted === '{"ok":true}', 'Extracts text from trailing model_output step');
+
+  let errCaught = false;
+  try {
+    extractTextFromInteractionResponse({ error: { message: 'Invalid key' } });
+  } catch (e) {
+    errCaught = e.message.includes('Invalid key');
+  }
+  assert(errCaught, 'Throws descriptive error when API error object is returned');
+
+  const norm = normalizeAiExtraction(
+    {
+      orgName: 'Test Org',
+      taxYear: 2026,
+      priorHistoricalContributions: -50,
+      rows: [
+        {
+          name: 'Donor X',
+          type: 'unknown_type',
+          isInsider: true,
+          attributionGroup: 'Smith Family',
+          years: [-10, 100, 200, 300],
+          lifetimeGiving: 50,
+          confidence: 'high',
+          rationale: 'Grouped by donor',
+        },
+        {
+          name: 'Client Y',
+          type: 'program_fee',
+          isInsider: false,
+          years: [0, 0, 0, 0, 12000],
+          lifetimeGiving: 0,
+          confidence: 'high',
+          rationale: 'Service contract',
+        },
+      ],
+      adjustments: { investmentIncome: [10, 20, 30, 40, 50] },
+      warnings: ['Verify Box 7 status'],
+    },
+    2026
+  );
+  assert(norm.priorHistoricalContributions === 0, 'Clamps negative prior contributions to 0');
+  assert(norm.rows[0].type === 'donation', 'Sanitizes unrecognized revenue type to donation');
+  assertClose(norm.rows[0].fiveYearTotal, 600, 'Pads years to 5 entries and clamps negative to 0');
+  assertClose(norm.rows[0].lifetimeGiving, 600, 'Enforces lifetimeGiving >= 5-yr sum for contributions');
+  assertClose(norm.rows[1].lifetimeGiving, 0, 'Keeps lifetimeGiving at 0 for gross receipts');
+  assert(norm.warnings.length === 2, 'Appends fallback type warning while preserving model warnings');
 });
 
 print(`\n========================================`);
