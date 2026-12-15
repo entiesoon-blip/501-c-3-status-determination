@@ -14,7 +14,7 @@ import {
 } from '../io/aiImporter.js';
 import { renderDashboard } from './dashboard.js';
 import { renderIntake } from './intake.js';
-import { renderLedger } from './ledger.js';
+import { renderLedger } from './ledger.js?v=20261214c';
 import { renderAiImport } from './aiImport.js';
 import { renderAdjustments } from './adjustments.js';
 import { renderSchedules } from './schedules.js';
@@ -340,6 +340,7 @@ mainEl.addEventListener('click', async (e) => {
   const action = btn.dataset.action;
 
   if (action === 'add-row') {
+    const newIdx = state.rows.length;
     state.rows.push({
       id: `row_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       name: '',
@@ -353,6 +354,11 @@ mainEl.addEventListener('click', async (e) => {
       lifetimeGiving: 0,
     });
     render(false);
+    const nameInput = document.getElementById(`row-name-${newIdx}`);
+    if (nameInput) {
+      nameInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      nameInput.focus();
+    }
   } else if (action === 'delete-row') {
     const idx = Number(btn.dataset.idx);
     if (Number.isInteger(idx) && idx >= 0 && idx < state.rows.length) {

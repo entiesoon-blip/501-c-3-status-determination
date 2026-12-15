@@ -247,6 +247,14 @@ export function renderLedger(state, audit) {
                 .join('')
         }
       </div>
+
+      <div class="ledger-sticky-bar">
+        <span class="ledger-sticky-meta num">
+          <strong>${audit.rows.length}</strong> ${audit.rows.length === 1 ? 'row' : 'rows'} &nbsp;|&nbsp;
+          Part II 2% Cap: <strong>${fmtMoney(partII.twoPercentCap)}</strong>
+        </span>
+        <button type="button" class="btn btn-primary btn-sm" data-action="add-row">+ Add Contributor / Payor</button>
+      </div>
     </section>
   `;
 }
