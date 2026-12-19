@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>501(c)(3) Public Charity vs. Private Foundation — IRS Form 990 Schedule A Engine</title>
-  <link rel="stylesheet" href="./styles.css?v=20261214c" />
+  <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
   <div id="app-shell">
@@ -32,22 +32,27 @@
       </div>
 
       <nav class="tabbar" role="tablist" aria-label="Primary Sections">
-        <button type="button" class="tab-btn active" data-tab="dashboard" role="tab" aria-selected="true">Dashboard</button>
-        <button type="button" class="tab-btn" data-tab="intake" role="tab" aria-selected="false">Org &amp; Safe Harbors</button>
-        <button type="button" class="tab-btn" data-tab="ledger" role="tab" aria-selected="false">Donor &amp; Payor Ledger</button>
-        <button type="button" class="tab-btn" data-tab="ai-import" role="tab" aria-selected="false">AI Worksheet Importer</button>
-        <button type="button" class="tab-btn" data-tab="adjustments" role="tab" aria-selected="false">Other Support &amp; 10% F&amp;C</button>
-        <button type="button" class="tab-btn" data-tab="schedules" role="tab" aria-selected="false">Schedule A (Part II &amp; III)</button>
-        <button type="button" class="tab-btn" data-tab="guide" role="tab" aria-selected="false">IRC § 4946 &amp; Rules Guide</button>
+        <button type="button" class="tab-btn active" id="tab-dashboard" data-tab="dashboard" role="tab" aria-selected="true" aria-controls="main-content">Dashboard</button>
+        <button type="button" class="tab-btn" id="tab-intake" data-tab="intake" role="tab" aria-selected="false" aria-controls="main-content">Org &amp; Safe Harbors</button>
+        <button type="button" class="tab-btn" id="tab-ledger" data-tab="ledger" role="tab" aria-selected="false" aria-controls="main-content">Donor &amp; Payor Ledger</button>
+        <button type="button" class="tab-btn" id="tab-ai-import" data-tab="ai-import" role="tab" aria-selected="false" aria-controls="main-content">AI Worksheet Importer</button>
+        <button type="button" class="tab-btn" id="tab-adjustments" data-tab="adjustments" role="tab" aria-selected="false" aria-controls="main-content">Other Support &amp; 10% F&amp;C</button>
+        <button type="button" class="tab-btn" id="tab-schedules" data-tab="schedules" role="tab" aria-selected="false" aria-controls="main-content">Schedule A (Part II &amp; III)</button>
+        <button type="button" class="tab-btn" id="tab-guide" data-tab="guide" role="tab" aria-selected="false" aria-controls="main-content">IRC § 4946 &amp; Rules Guide</button>
       </nav>
     </header>
 
-    <main id="main-content" class="main-container no-print" aria-live="polite"></main>
+    <main id="main-content" class="main-container no-print" role="tabpanel" aria-labelledby="tab-dashboard" aria-live="polite"></main>
 
     <footer class="app-footer no-print">
       <div class="footer-inner">
         <span>100% Client-Side • Data stays in your browser (`localStorage`). Informational compliance tool — consult exempt-organizations tax counsel for formal IRS filings.</span>
-        <button type="button" class="link-btn" id="btn-reset-baseline">Load Sample Data (A &amp; b)</button>
+        <div class="footer-preset-wrap">
+          <label for="select-preset-scenario" class="sr-only">Load sample scenario</label>
+          <select id="select-preset-scenario" class="footer-preset-select" aria-label="Load sample scenario">
+            <option value="">Load Sample Scenario…</option>
+          </select>
+        </div>
       </div>
     </footer>
 
@@ -62,6 +67,6 @@
     <div id="toast" class="toast no-print" role="status" aria-live="polite"></div>
   </div>
 
-  <script type="module" src="./src/ui/app.js?v=20261214c"></script>
+  <script type="module" src="./src/ui/app.js"></script>
 </body>
 </html>

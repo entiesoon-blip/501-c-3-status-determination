@@ -1,5 +1,6 @@
 import { PRESETS } from '../engine/presets.js';
 import { REVENUE_TYPES } from '../engine/constants.js';
+import { normalizeState } from '../engine/calculator.js';
 
 const STORAGE_KEY = 'irs990_schedule_a_state_v1';
 
@@ -7,12 +8,12 @@ export function loadSavedState() {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (raw) {
-      return JSON.parse(raw);
+      return normalizeState(JSON.parse(raw));
     }
   } catch (_) {
     // Ignore storage read errors
   }
-  return PRESETS[0].build();
+  return normalizeState(PRESETS[0].build());
 }
 
 export function saveState(state) {
@@ -52,18 +53,37 @@ export function exportLedgerCsv(audit) {
     'Attribution Group ID',
     'Prior-Year Substantial Contributor?',
     'Earmarked Pass-Through?',
+    '10-Yr Relief (§ 507(d)(2)(C))',
+    'Spouse Pair (§ 507(d)(2))',
+    'Unusual Grant 4-Factor Criteria',
   ];
 
   const csvCell = (val) => {
-    const s = String(val ?? '');
-    if (s.includes(',') || s.includes('"') || s.includes('\n')) {
+    let s = String(val ?? '');
+    // Neutralize spreadsheet formula injection on string cells
+    if (typeof val === 'string' && /^[=+\-@\t\r]/.test(s)) {
+      s = `'${s}`;
+    }
+    if (s.includes(',') || s.includes('"') || s.includes('\n') || s.includes('\r')) {
       return `"${s.replace(/"/g, '""')}"`;
     }
     return s;
   };
 
+  const formatUgCriteria = (r) => {
+    if (r.rawType !== 'unusual_grant' || !r.unusualGrantCriteria) return '';
+    const c = r.unusualGrantCriteria;
+    return [
+      `disinterestedParty=${c.disinterestedParty ? 1 : 0}`,
+      `attractedByPublicNature=${c.attractedByPublicNature ? 1 : 0}`,
+      `unusualAndUnexpected=${c.unusualAndUnexpected ? 1 : 0}`,
+      `adverseImpactIfIncluded=${c.adverseImpactIfIncluded ? 1 : 0}`,
+    ].join(';');
+  };
+
   const lines = [headers.map(csvCell).join(',')];
   for (const r of audit.rows) {
+    const isGrossReceipt = r.typeMeta?.kind === 'gross_receipt';
     const line = [
       r.name,
       REVENUE_TYPES[r.rawType]?.sheetLabel || r.rawType,
@@ -74,12 +94,15 @@ export function exportLedgerCsv(audit) {
       r.years[3],
       r.years[4],
       r.fiveYearTotal,
-      r.lifetimeGiving,
+      isGrossReceipt ? 0 : r.lifetimeGiving,
       r.isSubstantialContributor ? 'TRUE' : 'FALSE',
       r.isDisqualifiedPerson ? 'TRUE' : 'FALSE',
       r.attributionGroup,
       r.priorSubstantialContributor ? 'TRUE' : 'FALSE',
       r.isEarmarked ? 'TRUE' : 'FALSE',
+      r.terminated507d2C ? 'TRUE' : 'FALSE',
+      r.isSpouse ? 'TRUE' : 'FALSE',
+      formatUgCriteria(r),
     ];
     lines.push(line.map(csvCell).join(','));
   }
@@ -161,6 +184,24 @@ function mapSheetRevenueType(label) {
   return map[s] || 'donation';
 }
 
+function parseUgCriteria(str) {
+  const s = String(str ?? '').trim();
+  if (!s) return null;
+  const out = {
+    disinterestedParty: true,
+    attractedByPublicNature: true,
+    unusualAndUnexpected: true,
+    adverseImpactIfIncluded: true,
+  };
+  for (const part of s.split(';')) {
+    const [k, v] = part.split('=').map((x) => String(x || '').trim());
+    if (k && Object.prototype.hasOwnProperty.call(out, k)) {
+      out[k] = parseBool(v);
+    }
+  }
+  return out;
+}
+
 /**
  * Parses CSV exported from the `Public Support Calculator` tab of the Google Sheet
  * (or exported from this app's Export CSV button).
@@ -178,24 +219,29 @@ export function parseSheetCsvIntoRows(csvText) {
     return i >= 0 ? i : fallback;
   };
 
-  const cName = 0;
-  const cType = 1;
-  const cInsider = 2;
-  const cY1 = 3;
-  const cY2 = 4;
-  const cY3 = 5;
-  const cY4 = 6;
-  const cY5 = 7;
-  const cLife = 9;
+  const cName = colIdx('payer / contributor', 0);
+  const cType = colIdx('revenue type', 1);
+  const cInsider = colIdx('insider', 2);
+  const cY1 = colIdx('year 1', 3);
+  const cY2 = colIdx('year 2', 4);
+  const cY3 = colIdx('year 3', 5);
+  const cY4 = colIdx('year 4', 6);
+  const cY5 = colIdx('year 5', 7);
+  const cLife = colIdx('lifetime', 9);
   const cGroup = colIdx('attribution group', 18);
   const cPriorSC = colIdx('prior-year substantial', 19);
   const cEarmarked = colIdx('earmarked', -1);
+  const cTerminated = colIdx('10-yr relief', -1);
+  const cSpouse = colIdx('spouse pair', -1);
+  const cUgCriteria = colIdx('unusual grant 4-factor', -1);
 
   const imported = [];
   for (let i = headerIdx + 1; i < matrix.length; i++) {
     const r = matrix[i];
     const name = String(r[cName] ?? '').trim();
     if (!name) continue;
+    const type = mapSheetRevenueType(r[cType]);
+    const isGrossReceipt = REVENUE_TYPES[type]?.kind === 'gross_receipt';
     const years = [
       parseMoney(r[cY1]),
       parseMoney(r[cY2]),
@@ -204,19 +250,27 @@ export function parseSheetCsvIntoRows(csvText) {
       parseMoney(r[cY5]),
     ];
     const fiveYr = years.reduce((a, b) => a + b, 0);
-    const lifetimeGiving = Math.max(parseMoney(r[cLife]), fiveYr);
+    const parsedLife = parseMoney(r[cLife]);
+    const lifetimeGiving = isGrossReceipt ? parsedLife : Math.max(parsedLife, fiveYr);
 
-    imported.push({
+    const row = {
       id: `imp_${Date.now()}_${i}`,
       name,
-      type: mapSheetRevenueType(r[cType]),
+      type,
       isInsider: parseBool(r[cInsider]),
       years,
       lifetimeGiving,
       attributionGroup: cGroup >= 0 ? String(r[cGroup] ?? '').trim() : '',
       priorSubstantialContributor: cPriorSC >= 0 ? parseBool(r[cPriorSC]) : false,
       isEarmarked: cEarmarked >= 0 ? parseBool(r[cEarmarked]) : false,
-    });
+      terminated507d2C: cTerminated >= 0 ? parseBool(r[cTerminated]) : false,
+      isSpouse: cSpouse >= 0 ? parseBool(r[cSpouse]) : false,
+    };
+    const ugCriteria = cUgCriteria >= 0 ? parseUgCriteria(r[cUgCriteria]) : null;
+    if (ugCriteria) {
+      row.unusualGrantCriteria = ugCriteria;
+    }
+    imported.push(row);
   }
 
   return imported;

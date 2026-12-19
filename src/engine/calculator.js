@@ -32,6 +32,7 @@ export function createDefaultState() {
       partICategory: 'none',
       withinFirst5Years: false,
       priorYearPartIIPct: 0,
+      priorYearPartIIFcMet: false,
       priorYearPartIIIPublicPct: 0,
       priorYearPartIIIInvPct: 0,
       priorHistoricalContributions: 0,
@@ -53,6 +54,90 @@ export function createDefaultState() {
       representativeGoverningBody: false,
       publicFacilitiesServices: false,
       membershipBroadlyAvailable: false,
+    },
+  };
+}
+
+/**
+ * Safely merges partial, legacy, or imported JSON workspace state with defaults
+ * and strips any transient UI-only properties (e.g., _dqChecker).
+ */
+export function normalizeState(rawState) {
+  const defaults = createDefaultState();
+  const rawOrg = rawState?.org || {};
+  const rawAdj = rawState?.adjustments || {};
+  const rawFc = rawState?.factsAndCircumstances || {};
+  const rawRows = Array.isArray(rawState?.rows) ? rawState.rows : [];
+
+  const rows = rawRows.map((r, idx) => {
+    const type = REVENUE_TYPES[r?.type] ? r.type : 'donation';
+    const years = normalizeYears(r?.years);
+    const fiveYr = sumArr(years);
+    const kind = REVENUE_TYPES[type].kind;
+    const lifetimeGiving =
+      kind === 'gross_receipt' ? num(r?.lifetimeGiving) : Math.max(num(r?.lifetimeGiving), fiveYr);
+
+    const out = {
+      id: String(r?.id || `row_${idx}`),
+      name: String(r?.name ?? ''),
+      type,
+      isInsider: Boolean(r?.isInsider),
+      priorSubstantialContributor: Boolean(r?.priorSubstantialContributor),
+      terminated507d2C: Boolean(r?.terminated507d2C),
+      isEarmarked: Boolean(r?.isEarmarked),
+      isSpouse: Boolean(r?.isSpouse),
+      attributionGroup: String(r?.attributionGroup ?? ''),
+      years,
+      lifetimeGiving,
+    };
+    if (r?.unusualGrantCriteria && typeof r.unusualGrantCriteria === 'object') {
+      out.unusualGrantCriteria = {
+        disinterestedParty: Boolean(r.unusualGrantCriteria.disinterestedParty),
+        attractedByPublicNature: Boolean(r.unusualGrantCriteria.attractedByPublicNature),
+        unusualAndUnexpected: Boolean(r.unusualGrantCriteria.unusualAndUnexpected),
+        adverseImpactIfIncluded: Boolean(r.unusualGrantCriteria.adverseImpactIfIncluded),
+      };
+    }
+    return out;
+  });
+
+  const taxYearNum = Number(rawOrg.taxYear);
+  const taxYear =
+    Number.isInteger(taxYearNum) && taxYearNum >= 1970 && taxYearNum <= 2100
+      ? taxYearNum
+      : defaults.org.taxYear;
+
+  return {
+    org: {
+      name: typeof rawOrg.name === 'string' ? rawOrg.name : defaults.org.name,
+      taxYear,
+      partICategory: PART_I_CATEGORIES.some((c) => c.id === rawOrg.partICategory)
+        ? rawOrg.partICategory
+        : defaults.org.partICategory,
+      withinFirst5Years: Boolean(rawOrg.withinFirst5Years),
+      priorYearPartIIPct: num(rawOrg.priorYearPartIIPct),
+      priorYearPartIIFcMet: Boolean(rawOrg.priorYearPartIIFcMet),
+      priorYearPartIIIPublicPct: num(rawOrg.priorYearPartIIIPublicPct),
+      priorYearPartIIIInvPct: num(rawOrg.priorYearPartIIIInvPct),
+      priorHistoricalContributions: num(rawOrg.priorHistoricalContributions),
+    },
+    rows,
+    adjustments: {
+      taxRevenues: normalizeYears(rawAdj.taxRevenues),
+      freeGovServices: normalizeYears(rawAdj.freeGovServices),
+      investmentIncome: normalizeYears(rawAdj.investmentIncome),
+      ubtiPartII: normalizeYears(rawAdj.ubtiPartII),
+      ubtiPartIII: normalizeYears(rawAdj.ubtiPartIII),
+      otherIncome: normalizeYears(rawAdj.otherIncome),
+      capitalGains: normalizeYears(rawAdj.capitalGains),
+    },
+    factsAndCircumstances: {
+      continuousPublicProgram: Boolean(rawFc.continuousPublicProgram),
+      percentageSlidingScale: Boolean(rawFc.percentageSlidingScale),
+      sourcesOfSupport: Boolean(rawFc.sourcesOfSupport),
+      representativeGoverningBody: Boolean(rawFc.representativeGoverningBody),
+      publicFacilitiesServices: Boolean(rawFc.publicFacilitiesServices),
+      membershipBroadlyAvailable: Boolean(rawFc.membershipBroadlyAvailable),
     },
   };
 }
@@ -115,7 +200,10 @@ export function evaluateCompliance(rawState) {
     }
 
     const typeMeta = REVENUE_TYPES[effectiveType];
-    const lifetimeGiving = Math.max(num(r.lifetimeGiving), fiveYearTotal);
+    const lifetimeGiving =
+      typeMeta.kind === 'gross_receipt'
+        ? num(r.lifetimeGiving)
+        : Math.max(num(r.lifetimeGiving), fiveYearTotal);
     const cleanName = String(r.name || '').trim() || `Unnamed Source ${idx + 1}`;
     const rawGroup = String(r.attributionGroup || '').trim();
     const groupDisplay = rawGroup || cleanName;
@@ -134,6 +222,7 @@ export function evaluateCompliance(rawState) {
       priorSubstantialContributor: Boolean(r.priorSubstantialContributor),
       terminated507d2C: Boolean(r.terminated507d2C),
       isEarmarked: Boolean(r.isEarmarked),
+      isSpouse: Boolean(r.isSpouse),
       attributionGroup: rawGroup,
       groupDisplay,
       groupKey,
@@ -155,57 +244,98 @@ export function evaluateCompliance(rawState) {
   const lifetimeTotalContributions = priorHistoricalContributions + windowAndListedLifetimeContrib;
   const lifetimeTwoPercentBenchmark = THRESHOLDS.TWO_PERCENT * lifetimeTotalContributions;
 
-  // 3. Aggregate by Attribution Group for Substantial Contributor & Disqualified Person propagation
+  // 3. Evaluate Substantial Contributor (§ 507(d)(2)) per individual & spousal pair,
+  // then propagate Disqualified Person status (§ 4946(a)(1)(D)-(G)) across attribution groups.
   const groupStats = new Map();
   for (const row of normalizedRows) {
     if (!groupStats.has(row.groupKey)) {
       groupStats.set(row.groupKey, {
         groupKey: row.groupKey,
         groupDisplay: row.groupDisplay,
-        scEligibleLifetime: 0,
+        hasExplicitGroup: row.attributionGroup !== '',
+        scEligibleLifetimeAll: 0,
+        scEligibleRowCount: 0,
+        spousePoolLifetime: 0,
+        spouseActiveCount: 0,
         anyInsider: false,
-        anyPriorSC: false,
-        allTerminated: true,
-        hasAnySCFlaggedRow: false,
+        anySC: false,
       });
     }
     const gs = groupStats.get(row.groupKey);
-    if (row.typeMeta.eligibleForSC) {
-      gs.scEligibleLifetime += row.lifetimeGiving;
-      gs.hasAnySCFlaggedRow = true;
-      if (!row.terminated507d2C) gs.allTerminated = false;
-    }
+    if (row.attributionGroup !== '') gs.hasExplicitGroup = true;
     if (row.isInsider) gs.anyInsider = true;
-    if (row.priorSubstantialContributor && !row.terminated507d2C) {
-      gs.anyPriorSC = true;
-      gs.allTerminated = false;
+
+    const canBeSC = row.typeMeta.eligibleForSC && !row.terminated507d2C;
+    if (canBeSC) {
+      gs.scEligibleLifetimeAll += row.lifetimeGiving;
+      gs.scEligibleRowCount += 1;
+      if (row.isSpouse) {
+        gs.spousePoolLifetime += row.lifetimeGiving;
+        gs.spouseActiveCount += 1;
+      }
     }
   }
 
+  // Determine per-row Substantial Contributor status (individual, prior SC, or spouse-pooled under § 507(d)(2)(B)(ii))
+  const rowSCFlags = normalizedRows.map((row) => {
+    if (row.terminated507d2C) return false;
+    if (row.priorSubstantialContributor) return true;
+    if (!row.typeMeta.eligibleForSC) return false;
+
+    const exceedsIndividual =
+      row.lifetimeGiving > THRESHOLDS.FIVE_THOUSAND &&
+      row.lifetimeGiving > lifetimeTwoPercentBenchmark;
+    if (exceedsIndividual) return true;
+
+    // IRC § 507(d)(2)(B)(ii): Spouses aggregate contributions to determine Substantial Contributor status
+    const gs = groupStats.get(row.groupKey);
+    if (row.isSpouse && gs.spouseActiveCount >= 2) {
+      return (
+        gs.spousePoolLifetime > THRESHOLDS.FIVE_THOUSAND &&
+        gs.spousePoolLifetime > lifetimeTwoPercentBenchmark
+      );
+    }
+    return false;
+  });
+
+  normalizedRows.forEach((row, i) => {
+    const gs = groupStats.get(row.groupKey);
+    if (rowSCFlags[i]) gs.anySC = true;
+  });
+
   for (const gs of groupStats.values()) {
-    const exceedsLifetimeThreshold =
-      gs.scEligibleLifetime > THRESHOLDS.FIVE_THOUSAND &&
-      gs.scEligibleLifetime > lifetimeTwoPercentBenchmark;
-    const isSC =
-      (gs.anyPriorSC || (exceedsLifetimeThreshold && !gs.allTerminated)) &&
-      (gs.hasAnySCFlaggedRow || gs.anyPriorSC);
-    gs.isSubstantialContributor = isSC;
-    gs.isDisqualifiedPerson = gs.anyInsider || isSC;
+    gs.isSubstantialContributor = gs.anySC;
+    gs.isDisqualifiedPerson = gs.anyInsider || gs.anySC;
+
+    // Helpful advisory if multiple non-spouse-flagged rows in an attribution group would cross $5k & 2% if pooled
+    if (
+      gs.hasExplicitGroup &&
+      !gs.anySC &&
+      gs.scEligibleRowCount >= 2 &&
+      gs.scEligibleLifetimeAll > THRESHOLDS.FIVE_THOUSAND &&
+      gs.scEligibleLifetimeAll > lifetimeTwoPercentBenchmark
+    ) {
+      alerts.push({
+        severity: 'info',
+        code: 'GROUP_SPOUSE_SC_ADVISORY',
+        title: `Check Spousal Aggregation for Group: ${gs.groupDisplay}`,
+        detail: `Combined lifetime gifts across "${gs.groupDisplay}" exceed $5,000 and 2%, though no single donor crossed the threshold alone. Under IRC § 507(d)(2)(B)(ii), only spouses pool contributions to become Substantial Contributors (non-spouse family/entities do not). If any donors in this group are spouses, check "Spouse Pair" on both spouse rows.`,
+      });
+    }
   }
 
   // Annotate rows with group-resolved SC & DQ status
-  const enrichedRows = normalizedRows.map((row) => {
+  const enrichedRows = normalizedRows.map((row, i) => {
     const gs = groupStats.get(row.groupKey);
-    const isSubstantialContributor =
-      !row.terminated507d2C &&
-      (row.priorSubstantialContributor || (gs.isSubstantialContributor && (row.typeMeta.eligibleForSC || row.attributionGroup !== '')));
-    // Note: if an entity is in an attribution group with a Substantial Contributor, the whole group is DQ (§ 4946(a)(1)(D)/(E)-(G)).
+    const isSubstantialContributor = rowSCFlags[i];
+    // If any member in an attribution group is an Insider or Substantial Contributor,
+    // related family members & >35% controlled entities in the group are Disqualified Persons (§ 4946(a)(1)(D)-(G)).
     const isDisqualifiedPerson = gs.isDisqualifiedPerson;
     return {
       ...row,
       isSubstantialContributor,
       isDisqualifiedPerson,
-      groupLifetimeGiving: gs.scEligibleLifetime,
+      groupLifetimeGiving: gs.scEligibleLifetimeAll,
     };
   });
 
@@ -370,6 +500,14 @@ export function evaluateCompliance(rawState) {
     fcEligible &&
     Boolean(fc.continuousPublicProgram) &&
     (p2Line14 >= 0.20 ? fcOptionalCount >= 1 : fcOptionalCount >= 2);
+  // Schedule A Part II, Line 17b: Prior-year 10% Facts & Circumstances safe harbor
+  const p2Line17bMet =
+    !antiAbuseBarred &&
+    !p2Line16aMet &&
+    !p2Line16bMet &&
+    !fcMet &&
+    priorYearPartIIPct >= THRESHOLDS.TEN_PERCENT &&
+    Boolean(org.priorYearPartIIFcMet);
 
   let partIIClassification = 'FAILED_PART_II';
   if (org.withinFirst5Years) {
@@ -382,6 +520,8 @@ export function evaluateCompliance(rawState) {
     partIIClassification = 'QUALIFIED_PRIOR_YEAR';
   } else if (fcMet) {
     partIIClassification = 'QUALIFIED_10_PERCENT_FC';
+  } else if (p2Line17bMet) {
+    partIIClassification = 'QUALIFIED_PRIOR_YEAR_FC';
   } else if (fcEligible) {
     partIIClassification = 'CONDITIONAL_10_PERCENT_FC';
   }
@@ -486,7 +626,18 @@ export function evaluateCompliance(rawState) {
     partIIIClassification = 'QUALIFIED_PRIOR_YEAR';
   }
 
-  // Row-level diagnostics for UI table
+  // Track how many rows belong to each Part II cap group & Part III payor key for accurate row-level diagnostics
+  const partIICapByKey = new Map(partIICapSchedule.map((g) => [g.groupKey, g]));
+  const majorPayorByKey = new Map(majorPayorsSchedule.map((p) => [p.payorKey, p]));
+  const majorPayorRowCounts = new Map();
+  for (const row of enrichedRows) {
+    if (row.typeMeta.kind === 'gross_receipt' && row.typeMeta.subjectToPartIIIPayorCap && !row.isDisqualifiedPerson) {
+      const k = row.name.toLowerCase();
+      majorPayorRowCounts.set(k, (majorPayorRowCounts.get(k) || 0) + 1);
+    }
+  }
+
+  // Row-level diagnostics for UI table (group-aware for Part II 2% cap and payor-aware for Part III Ln 7b)
   const rowAuditResults = enrichedRows.map((row) => {
     const isPartIICapped =
       row.typeMeta.subjectToPartIICap ||
@@ -495,13 +646,26 @@ export function evaluateCompliance(rawState) {
 
     let partIIAllowablePreview = 0;
     let partIIExcessPreview = 0;
+    let partIIGroupExcess = 0;
+    let partIIGroupMemberCount = 1;
     if (row.effectiveType === 'unusual_grant') {
       partIIAllowablePreview = 0;
       partIIExcessPreview = 0;
     } else if (row.typeMeta.kind === 'contribution') {
       if (isPartIICapped) {
-        partIIAllowablePreview = Math.min(row.fiveYearTotal, p2TwoPercentCap);
-        partIIExcessPreview = Math.max(0, row.fiveYearTotal - partIIAllowablePreview);
+        const capGrp = partIICapByKey.get(row.groupKey);
+        if (capGrp) {
+          partIIGroupMemberCount = capGrp.sources.length;
+          partIIGroupExcess = capGrp.excess;
+          // Proportional share of group allowable/excess for this row, while also exposing full group excess
+          const ratio = capGrp.totalFiveYear > 0 ? row.fiveYearTotal / capGrp.totalFiveYear : 0;
+          partIIAllowablePreview = capGrp.allowable * ratio;
+          partIIExcessPreview = capGrp.excess * ratio;
+        } else {
+          partIIAllowablePreview = Math.min(row.fiveYearTotal, p2TwoPercentCap);
+          partIIExcessPreview = Math.max(0, row.fiveYearTotal - partIIAllowablePreview);
+          partIIGroupExcess = partIIExcessPreview;
+        }
       } else {
         partIIAllowablePreview = row.fiveYearTotal;
       }
@@ -509,16 +673,29 @@ export function evaluateCompliance(rawState) {
 
     let partIIIExcluded7a = 0;
     let partIIIExcluded7b = 0;
+    let partIIIPayorTotalExcess = 0;
+    let partIIIPayorRowCount = 1;
     let partIIIAllowablePreview = 0;
 
     if (row.effectiveType !== 'unusual_grant') {
       if (row.isDisqualifiedPerson) {
         partIIIExcluded7a = row.fiveYearTotal;
       } else if (row.typeMeta.kind === 'gross_receipt' && row.typeMeta.subjectToPartIIIPayorCap) {
-        for (let i = 0; i < 5; i++) {
-          partIIIExcluded7b += Math.max(0, row.years[i] - p3AnnualCap[i]);
+        const pKey = row.name.toLowerCase();
+        const payorObj = majorPayorByKey.get(pKey);
+        partIIIPayorRowCount = majorPayorRowCounts.get(pKey) || 1;
+        if (payorObj) {
+          partIIIPayorTotalExcess = payorObj.totalExcess;
+          const ratio = payorObj.fiveYearTotal > 0 ? row.fiveYearTotal / payorObj.fiveYearTotal : 0;
+          partIIIExcluded7b = payorObj.totalExcess * ratio;
+          partIIIAllowablePreview = Math.max(0, row.fiveYearTotal - partIIIExcluded7b);
+        } else {
+          for (let i = 0; i < 5; i++) {
+            partIIIExcluded7b += Math.max(0, row.years[i] - p3AnnualCap[i]);
+          }
+          partIIIPayorTotalExcess = partIIIExcluded7b;
+          partIIIAllowablePreview = Math.max(0, row.fiveYearTotal - partIIIExcluded7b);
         }
-        partIIIAllowablePreview = Math.max(0, row.fiveYearTotal - partIIIExcluded7b);
       } else {
         partIIIAllowablePreview = row.fiveYearTotal;
       }
@@ -528,8 +705,12 @@ export function evaluateCompliance(rawState) {
       ...row,
       partIIAllowablePreview,
       partIIExcessPreview,
+      partIIGroupExcess,
+      partIIGroupMemberCount,
       partIIIExcluded7a,
       partIIIExcluded7b,
+      partIIIPayorTotalExcess,
+      partIIIPayorRowCount,
       partIIIAllowablePreview,
     };
   });
@@ -537,6 +718,7 @@ export function evaluateCompliance(rawState) {
   // 7. Master Statutory Determination
   const partICatObj =
     PART_I_CATEGORIES.find((c) => c.id === org.partICategory) || PART_I_CATEGORIES[0];
+  const isCollegeEndowment = partICatObj.id === 'college_endowment';
 
   let masterStatus = 'PRIVATE_FOUNDATION';
   let masterTitle = 'STATUTORY PRIVATE FOUNDATION (IRC § 508(b))';
@@ -558,24 +740,30 @@ export function evaluateCompliance(rawState) {
     masterTitle = 'PUBLIC CHARITY: FIRST 5 TAX YEARS SAFE HARBOR';
     masterBadge = 'Public Charity (First 5 Yrs)';
     masterTone = 'success';
-    masterCitation = 'Treas. Reg. §§ 1.170A-9(f)(4) & 1.509(a)-3(c)';
+    masterCitation = isCollegeEndowment
+      ? 'IRC § 170(b)(1)(A)(iv) & Treas. Reg. § 1.170A-9(f)(4)'
+      : 'Treas. Reg. §§ 1.170A-9(f)(4) & 1.509(a)-3(c)';
     masterSummary =
       'Newly formed § 501(c)(3) organizations are treated as publicly supported during their first 5 tax years (Schedule A Part II Ln 13 / Part III Ln 14). Current percentages are tracked as forward-looking projections.';
   } else if (p2Line16aMet) {
     masterStatus = 'PUBLIC_CHARITY_509A1';
-    masterTitle = 'PUBLIC CHARITY: § 509(a)(1) / § 170(b)(1)(A)(vi) DONATIVE';
-    masterBadge = 'Public Charity (§ 509(a)(1))';
+    masterTitle = isCollegeEndowment
+      ? 'PUBLIC CHARITY: § 509(a)(1) / § 170(b)(1)(A)(iv) STATE COLLEGE ENDOWMENT'
+      : 'PUBLIC CHARITY: § 509(a)(1) / § 170(b)(1)(A)(vi) DONATIVE';
+    masterBadge = isCollegeEndowment ? 'Public Charity (Part I Ln 5)' : 'Public Charity (§ 509(a)(1))';
     masterTone = 'success';
-    masterCitation = 'IRC § 509(a)(1) & § 170(b)(1)(A)(vi)';
+    masterCitation = isCollegeEndowment
+      ? 'IRC § 509(a)(1) & § 170(b)(1)(A)(iv) (Part I, Line 5 + Part II)'
+      : 'IRC § 509(a)(1) & § 170(b)(1)(A)(vi)';
     masterSummary = `Satisfies the mechanical 33⅓% public support test (${(p2Line14 * 100).toFixed(2)}% ≥ 33.33%) on Schedule A Part II.`;
-  } else if (p3Line19aMet) {
+  } else if (!isCollegeEndowment && p3Line19aMet) {
     masterStatus = 'PUBLIC_CHARITY_509A2';
     masterTitle = 'PUBLIC CHARITY: § 509(a)(2) BROADLY SUPPORTED';
     masterBadge = 'Public Charity (§ 509(a)(2))';
     masterTone = 'success';
     masterCitation = 'IRC § 509(a)(2)';
     masterSummary = `Satisfies both Part III prongs: Public Support ${(p3Line15 * 100).toFixed(2)}% (> 33.33%) and Investment + Post-1975 UBTI ${(p3Line17 * 100).toFixed(2)}% (≤ 33.33%).`;
-  } else if (p2Line16bMet || p3Line19bMet) {
+  } else if (p2Line16bMet || (!isCollegeEndowment && p3Line19bMet)) {
     masterStatus = 'PUBLIC_CHARITY_PRIOR_YEAR_SAFE_HARBOR';
     masterTitle = 'PUBLIC CHARITY: PRIOR-YEAR SAFE HARBOR (1-YEAR GRACE PERIOD)';
     masterBadge = 'Grace Period Active';
@@ -597,8 +785,23 @@ export function evaluateCompliance(rawState) {
     masterTitle = 'PUBLIC CHARITY: 10% FACTS & CIRCUMSTANCES TEST';
     masterBadge = 'Public Charity (10% F&C)';
     masterTone = 'success';
-    masterCitation = 'Treas. Reg. § 1.170A-9(f)(3) (Part II, Line 17a/17b)';
+    masterCitation = 'Treas. Reg. § 1.170A-9(f)(3) (Part II, Line 17a)';
     masterSummary = `Public support is ${(p2Line14 * 100).toFixed(2)}% (≥ 10% floor), and both the mandatory public solicitation program and qualitative sliding-scale factors are documented.`;
+  } else if (p2Line17bMet) {
+    masterStatus = 'PUBLIC_CHARITY_PRIOR_YEAR_SAFE_HARBOR';
+    masterTitle = 'PUBLIC CHARITY: PRIOR-YEAR 10% F&C SAFE HARBOR (1-YEAR GRACE PERIOD)';
+    masterBadge = 'Grace Period (Ln 17b)';
+    masterTone = 'warning';
+    masterCitation = 'Schedule A Part II, Line 17b (Treas. Reg. § 1.170A-9(f)(3)/(4))';
+    masterSummary =
+      'Did not satisfy the current-year 33⅓% or 10% Facts & Circumstances test, but maintains Public Charity status for this tax year via Schedule A Part II Line 17b (qualified under 10% F&C in the prior year).';
+    alerts.unshift({
+      severity: 'danger',
+      code: 'TIPPING_GRACE_PERIOD_WARNING',
+      title: 'Urgent Tipping Warning: Prior-Year 10% F&C Grace Period (Line 17b) Active',
+      detail:
+        'Relying on the prior-year 10% Facts & Circumstances safe harbor (Part II Line 17b). Public support must recover to ≥ 10% with documented F&C (or ≥ 33⅓%) next tax year to avoid tipping into Private Foundation status.',
+    });
   } else if (fcEligible) {
     masterStatus = 'CONDITIONAL_10_PERCENT_FC';
     masterTitle = 'CONDITIONAL: 10% FACTS & CIRCUMSTANCES (CHECKLIST INCOMPLETE)';
@@ -612,6 +815,16 @@ export function evaluateCompliance(rawState) {
       title: '10% Facts & Circumstances Checklist Incomplete',
       detail:
         'Passing the 10% mathematical floor is necessary but not sufficient. Treas. Reg. § 1.170A-9(f)(3) strictly requires a continuous public solicitation program plus sliding-scale qualitative factors.',
+    });
+  }
+
+  if (isCollegeEndowment && !p2Line16aMet && !p2Line16bMet && !fcMet && !p2Line17bMet && !org.withinFirst5Years) {
+    alerts.push({
+      severity: 'warning',
+      code: 'COLLEGE_ENDOWMENT_PART_II_REQUIRED',
+      title: 'Part I Line 5 (§ 170(b)(1)(A)(iv)) Requires Passing Schedule A Part II',
+      detail:
+        'State college/university endowment organizations are NOT automatically exempt from public support testing and must pass Schedule A Part II (33⅓% or 10% F&C). If your organization instead qualifies under § 509(a)(2) (Part III), switch Part I Category to "None — Public Support Test Required".',
     });
   }
 
@@ -658,7 +871,12 @@ export function evaluateCompliance(rawState) {
     },
     partII: {
       annualLine1Contrib,
+      annualLine2: adjustments.taxRevenues,
+      annualLine3: adjustments.freeGovServices,
       annualLine4: p2AnnualLine4,
+      annualLine8: adjustments.investmentIncome,
+      annualLine9: adjustments.ubtiPartII,
+      annualLine10: adjustments.otherIncome,
       annualLine11: p2AnnualLine11,
       annualLine12: p2AnnualLine12,
       line1: p2Line1,
@@ -676,6 +894,7 @@ export function evaluateCompliance(rawState) {
       line14: p2Line14,
       line16aMet: p2Line16aMet,
       line16bMet: p2Line16bMet,
+      line17bMet: p2Line17bMet,
       antiAbuseBarred,
       receiptsShareOfCombined,
       publicContribShareOfCombined,
@@ -686,8 +905,16 @@ export function evaluateCompliance(rawState) {
       capSchedule: partIICapSchedule,
     },
     partIII: {
+      annualLine1: annualLine1Contrib,
+      annualLine2: annualReceiptsLine2,
+      annualLine3: annualReceiptsLine3,
+      annualLine4: adjustments.taxRevenues,
+      annualLine5: adjustments.freeGovServices,
       annualLine6: p3AnnualLine6,
+      annualLine10a: adjustments.investmentIncome,
+      annualLine10b: adjustments.ubtiPartIII,
       annualLine11: p3AnnualLine11,
+      annualLine12: adjustments.otherIncome,
       annualLine13: p3AnnualLine13,
       annualCap: p3AnnualCap,
       line1: p3Line1,
@@ -715,6 +942,8 @@ export function evaluateCompliance(rawState) {
     exclusions: {
       capitalGains: totalCapitalGains,
       unusualGrants: totalUnusualGrants,
+      annualCapitalGains: adjustments.capitalGains,
+      annualUnusualGrants,
     },
     rows: rowAuditResults,
     alerts,

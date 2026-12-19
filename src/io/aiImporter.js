@@ -67,6 +67,10 @@ export const EXTRACTION_SCHEMA = {
             type: 'boolean',
             description: 'True only if a gov_grant or pc_170_grant is explicitly noted as earmarked/pass-through from a specific outside donor.',
           },
+          isSpouse: {
+            type: 'boolean',
+            description: 'True only if this donor and another donor in the same attributionGroup are explicitly identified as spouses (for IRC § 507(d)(2)(B)(ii) spousal pooling).',
+          },
           attributionGroup: {
             type: 'string',
             description: 'Shared group label if spouses, lineal family members, or >35% controlled entities are evident; otherwise empty string.',
@@ -74,7 +78,7 @@ export const EXTRACTION_SCHEMA = {
           years: YEAR_ARRAY_SCHEMA,
           lifetimeGiving: {
             type: 'number',
-            description: 'Cumulative lifetime giving since inception; must be at least the sum of the 5 years for contributions.',
+            description: 'Cumulative lifetime giving since inception; must be at least the sum of the 5 years for contributions, or 0 for gross receipts.',
           },
           confidence: {
             type: 'string',
@@ -92,6 +96,7 @@ export const EXTRACTION_SCHEMA = {
           'isInsider',
           'priorSubstantialContributor',
           'isEarmarked',
+          'isSpouse',
           'attributionGroup',
           'years',
           'lifetimeGiving',
@@ -280,6 +285,7 @@ export function normalizeAiExtraction(raw, fallbackTaxYear = 2026) {
       priorSubstantialContributor: Boolean(r?.priorSubstantialContributor),
       terminated507d2C: false,
       isEarmarked: Boolean(r?.isEarmarked),
+      isSpouse: Boolean(r?.isSpouse),
       attributionGroup: String(r?.attributionGroup || '').trim(),
       years,
       fiveYearTotal,
@@ -314,6 +320,218 @@ export function normalizeAiExtraction(raw, fallbackTaxYear = 2026) {
     adjustments,
     warnings,
   };
+}
+
+export function mergeExtractedAdjustments(existingAdj, extractedAdj, overwriteWithZeros = false) {
+  const keys = [
+    'taxRevenues',
+    'freeGovServices',
+    'investmentIncome',
+    'ubtiPartII',
+    'ubtiPartIII',
+    'otherIncome',
+    'capitalGains',
+  ];
+  const out = {};
+  for (const k of keys) {
+    const ext = cleanYearArr(extractedAdj?.[k]);
+    const hasNonZero = ext.some((v) => v > 0);
+    if (overwriteWithZeros || hasNonZero) {
+      out[k] = ext;
+    } else {
+      out[k] = cleanYearArr(existingAdj?.[k]);
+    }
+  }
+  return out;
+}
+
+function decodeXmlEntities(str) {
+  return String(str || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)));
+}
+
+function excelColToIndex(ref) {
+  const m = /^([A-Za-z]+)/.exec(String(ref || ''));
+  if (!m) return -1;
+  const letters = m[1].toUpperCase();
+  let col = 0;
+  for (let i = 0; i < letters.length; i++) {
+    col = col * 26 + (letters.charCodeAt(i) - 64);
+  }
+  return col - 1;
+}
+
+export function parseDocxXmlToText(xml) {
+  return decodeXmlEntities(
+    String(xml || '')
+      .replace(/<w:tab[^>]*\/>/g, '\t')
+      .replace(/<w:br[^>]*\/>/g, '\n')
+      .replace(/<\/w:tc>/g, '\t')
+      .replace(/<\/w:tr>/g, '\n')
+      .replace(/<\/w:p>/g, '\n')
+      .replace(/<[^>]+>/g, '')
+  )
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+export function parseXlsxSharedStrings(xml) {
+  const strings = [];
+  const siRegex = /<si\b[^>]*>([\s\S]*?)<\/si>/g;
+  let m;
+  while ((m = siRegex.exec(String(xml || ''))) !== null) {
+    const body = m[1];
+    const parts = [];
+    const tRegex = /<t\b[^>]*>([\s\S]*?)<\/t>/g;
+    let tm;
+    while ((tm = tRegex.exec(body)) !== null) {
+      parts.push(decodeXmlEntities(tm[1]));
+    }
+    strings.push(parts.join(''));
+  }
+  return strings;
+}
+
+export function parseXlsxSheetXmlToTsv(sheetXml, sharedStrings = []) {
+  const lines = [];
+  const rowRegex = /<row\b[^>]*>([\s\S]*?)<\/row>/g;
+  let rm;
+  while ((rm = rowRegex.exec(String(sheetXml || ''))) !== null) {
+    const cells = [];
+    const cellRegex = /<c\b([^>]*)>([\s\S]*?)<\/c>/g;
+    let cm;
+    let nextIdx = 0;
+    while ((cm = cellRegex.exec(rm[1])) !== null) {
+      const attrs = cm[1];
+      const inner = cm[2];
+      const rMatch = /\br="([^"]+)"/.exec(attrs);
+      const tMatch = /\bt="([^"]+)"/.exec(attrs);
+      const colIdx = rMatch ? excelColToIndex(rMatch[1]) : nextIdx;
+      const targetIdx = colIdx >= 0 ? colIdx : nextIdx;
+      nextIdx = targetIdx + 1;
+
+      const type = tMatch ? tMatch[1] : '';
+      let val = '';
+      if (type === 's') {
+        const vMatch = /<v[^>]*>([\s\S]*?)<\/v>/.exec(inner);
+        const sIdx = vMatch ? Number(vMatch[1]) : -1;
+        val = sIdx >= 0 && sIdx < sharedStrings.length ? sharedStrings[sIdx] : '';
+      } else if (type === 'inlineStr') {
+        const tParts = [];
+        const tRe = /<t\b[^>]*>([\s\S]*?)<\/t>/g;
+        let tm;
+        while ((tm = tRe.exec(inner)) !== null) tParts.push(decodeXmlEntities(tm[1]));
+        val = tParts.join('');
+      } else {
+        const vMatch = /<v[^>]*>([\s\S]*?)<\/v>/.exec(inner);
+        val = vMatch ? decodeXmlEntities(vMatch[1]) : '';
+      }
+      while (cells.length <= targetIdx) cells.push('');
+      cells[targetIdx] = String(val).replace(/[\t\r\n]+/g, ' ').trim();
+    }
+    if (cells.some((c) => c !== '')) {
+      lines.push(cells.join('\t'));
+    }
+  }
+  return lines.join('\n');
+}
+
+async function inflateRawBytes(bytes) {
+  if (typeof DecompressionStream === 'undefined') {
+    throw new Error('DecompressionStream unavailable');
+  }
+  const ds = new DecompressionStream('deflate-raw');
+  const writer = ds.writable.getWriter();
+  writer.write(bytes);
+  writer.close();
+  const ab = await new Response(ds.readable).arrayBuffer();
+  return new Uint8Array(ab);
+}
+
+async function readZipEntries(arrayBuffer) {
+  const bytes = new Uint8Array(arrayBuffer);
+  const view = new DataView(arrayBuffer);
+  // Find End of Central Directory (signature 0x06054b50) scanning backwards
+  const minEocd = Math.max(0, bytes.length - 65557);
+  let eocdOffset = -1;
+  for (let i = bytes.length - 22; i >= minEocd; i--) {
+    if (view.getUint32(i, true) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset < 0) throw new Error('Not a valid ZIP archive');
+
+  const cdCount = view.getUint16(eocdOffset + 10, true);
+  const cdOffset = view.getUint32(eocdOffset + 16, true);
+  const decoder = new TextDecoder('utf-8');
+  const entries = new Map();
+
+  let ptr = cdOffset;
+  for (let i = 0; i < cdCount && ptr + 46 <= bytes.length; i++) {
+    if (view.getUint32(ptr, true) !== 0x02014b50) break;
+    const method = view.getUint16(ptr + 10, true);
+    const compSize = view.getUint32(ptr + 20, true);
+    const nameLen = view.getUint16(ptr + 28, true);
+    const extraLen = view.getUint16(ptr + 30, true);
+    const commentLen = view.getUint16(ptr + 32, true);
+    const localOffset = view.getUint32(ptr + 42, true);
+    const name = decoder.decode(bytes.subarray(ptr + 46, ptr + 46 + nameLen));
+    ptr += 46 + nameLen + extraLen + commentLen;
+
+    entries.set(name, { method, compSize, localOffset });
+  }
+
+  async function getText(name) {
+    const e = entries.get(name);
+    if (!e) return '';
+    if (view.getUint32(e.localOffset, true) !== 0x04034b50) return '';
+    const lNameLen = view.getUint16(e.localOffset + 26, true);
+    const lExtraLen = view.getUint16(e.localOffset + 28, true);
+    const dataStart = e.localOffset + 30 + lNameLen + lExtraLen;
+    const slice = bytes.subarray(dataStart, dataStart + e.compSize);
+    if (e.method === 0) return decoder.decode(slice);
+    if (e.method === 8) return decoder.decode(await inflateRawBytes(slice));
+    throw new Error(`Unsupported ZIP compression method ${e.method}`);
+  }
+
+  return { names: Array.from(entries.keys()), getText };
+}
+
+async function extractOfficeFileText(file, ext) {
+  const ab = await file.arrayBuffer();
+  const zip = await readZipEntries(ab);
+  if (ext === '.docx') {
+    const docXml = await zip.getText('word/document.xml');
+    const text = parseDocxXmlToText(docXml);
+    if (!text) throw new Error('No text found in Word document');
+    return text;
+  }
+  if (ext === '.xlsx') {
+    const sharedXml = await zip.getText('xl/sharedStrings.xml');
+    const sharedStrings = sharedXml ? parseXlsxSharedStrings(sharedXml) : [];
+    const sheetPaths = zip.names
+      .filter((n) => /^xl\/worksheets\/sheet\d+\.xml$/i.test(n))
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    if (sheetPaths.length === 0) throw new Error('No worksheets found in Excel file');
+    const blocks = [];
+    for (let i = 0; i < sheetPaths.length; i++) {
+      const sXml = await zip.getText(sheetPaths[i]);
+      const tsv = parseXlsxSheetXmlToTsv(sXml, sharedStrings);
+      if (tsv) blocks.push(`--- Sheet ${i + 1} (${sheetPaths[i]}) ---\n${tsv}`);
+    }
+    const combined = blocks.join('\n\n').trim();
+    if (!combined) throw new Error('No cell data found in Excel workbook');
+    return combined;
+  }
+  return '';
 }
 
 function inferDocumentMimeType(file) {
@@ -365,7 +583,24 @@ export async function readUploadedFileForAi(file) {
       base64,
     };
   }
-  if (lower.endsWith('.pdf') || lower.endsWith('.xlsx') || lower.endsWith('.docx')) {
+  if (lower.endsWith('.xlsx') || lower.endsWith('.docx')) {
+    const ext = lower.endsWith('.xlsx') ? '.xlsx' : '.docx';
+    try {
+      const text = await extractOfficeFileText(file, ext);
+      return { kind: 'text', name: file.name, size: file.size, text, extractedLocally: true };
+    } catch (_) {
+      // Fallback to inline document upload if browser lacks DecompressionStream or file is non-standard
+      const base64 = await readAsBase64(file);
+      return {
+        kind: 'document',
+        name: file.name,
+        size: file.size,
+        mimeType: inferDocumentMimeType(file),
+        base64,
+      };
+    }
+  }
+  if (lower.endsWith('.pdf')) {
     const base64 = await readAsBase64(file);
     return {
       kind: 'document',
@@ -385,6 +620,8 @@ export async function analyzeWorksheetWithGemini({
   userNotes,
   pastedText,
   filePayload,
+  signal,
+  timeoutMs = 90000,
 }) {
   const trimmedKey = String(apiKey || '').trim();
   if (!trimmedKey) {
@@ -402,14 +639,44 @@ export async function analyzeWorksheetWithGemini({
     filePayload,
   });
 
-  const resp = await fetch(GEMINI_INTERACTIONS_ENDPOINT, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': trimmedKey,
-    },
-    body: JSON.stringify(requestBody),
-  });
+  const controller = new AbortController();
+  let timedOut = false;
+  const onExternalAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) {
+      throw new Error('Analysis cancelled.');
+    }
+    signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  let resp;
+  try {
+    resp = await fetch(GEMINI_INTERACTIONS_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': trimmedKey,
+      },
+      body: JSON.stringify(requestBody),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      throw new Error(
+        timedOut
+          ? 'Gemini API request timed out after 90 seconds. Try a smaller file or Gemini 3.5 Flash-Lite.'
+          : 'Analysis cancelled.'
+      );
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onExternalAbort);
+  }
 
   const payload = await resp.json().catch(() => ({}));
   if (!resp.ok) {
@@ -419,6 +686,9 @@ export async function analyzeWorksheetWithGemini({
     }
     if (resp.status === 429) {
       throw new Error(`Rate limit reached (429): ${msg}`);
+    }
+    if (resp.status === 400 && filePayload?.kind === 'document' && /\.(xlsx|docx)$/i.test(filePayload.name || '')) {
+      throw new Error(`Gemini could not parse this Office binary directly (${msg}). Try exporting as CSV or PDF and re-uploading.`);
     }
     throw new Error(msg);
   }

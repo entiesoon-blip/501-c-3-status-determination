@@ -50,7 +50,13 @@ Then open [http://localhost:8000](http://localhost:8000).
 
 ## Running Automated Engine Tests
 
-On macOS (using JavaScriptCore):
+Using Node.js (also executed automatically in GitHub Actions CI before deploying):
+
+```bash
+node tests/run_tests.js
+```
+
+Or on macOS using JavaScriptCore:
 
 ```bash
 /System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc -m tests/run_tests.js

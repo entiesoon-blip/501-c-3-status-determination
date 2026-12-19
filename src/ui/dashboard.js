@@ -158,7 +158,7 @@ function renderShowTheWork(state, audit) {
             ${s5Pill}
           </div>
           <div class="work-math num">
-            <div>1. <strong>Prior-Year Safe Harbor:</strong> Prior Part II = <strong>${fmtPct(org.priorYearPartIIPct)}</strong> (needs ≥ 33.33%) • Prior Part III = <strong>${fmtPct(org.priorYearPartIIIPublicPct)}</strong> support (&gt; 33.33%) &amp; <strong>${fmtPct(org.priorYearPartIIIInvPct)}</strong> inv+UBTI (≤ 33.33%)</div>
+            <div>1. <strong>Prior-Year Safe Harbor:</strong> Prior Part II = <strong>${fmtPct(org.priorYearPartIIPct)}</strong> (needs ≥ 33.33% for Ln 16b, or ≥ 10% + prior F&amp;C = <strong>${org.priorYearPartIIFcMet ? 'Yes' : 'No'}</strong> for Ln 17b) • Prior Part III = <strong>${fmtPct(org.priorYearPartIIIPublicPct)}</strong> support (&gt; 33.33%) &amp; <strong>${fmtPct(org.priorYearPartIIIInvPct)}</strong> inv+UBTI (≤ 33.33%)</div>
             <div>2. <strong>10% Facts &amp; Circumstances:</strong> Part II = <strong>${fmtPct(partII.line14)}</strong> (needs ≥ 10.00%, not barred) • Mandatory Public Solicitation = <strong>${state.factsAndCircumstances?.continuousPublicProgram ? 'Yes' : 'No'}</strong> • Supporting Factors Checked = <strong>${partII.fcOptionalCount}</strong></div>
           </div>
         </div>
@@ -174,6 +174,7 @@ export function renderDashboard(state, audit) {
     partII.classification === 'QUALIFIED_33_PERCENT' ||
     partII.classification === 'FIRST_5_YEARS' ||
     partII.classification === 'QUALIFIED_PRIOR_YEAR' ||
+    partII.classification === 'QUALIFIED_PRIOR_YEAR_FC' ||
     partII.classification === 'QUALIFIED_10_PERCENT_FC'
       ? '<span class="badge badge-success">Pass</span>'
       : partII.classification === 'CONDITIONAL_10_PERCENT_FC'

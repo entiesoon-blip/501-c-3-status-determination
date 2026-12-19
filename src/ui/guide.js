@@ -1,12 +1,12 @@
 import { escapeHtml } from './format.js';
 
-export function renderGuide(state) {
-  const q = state._dqChecker || {
+export function renderGuide(state, audit, dqChecker) {
+  const q = dqChecker || {
     role: 'none',
     familyRel: 'none',
     ownershipPct: 0,
     lifetimeAmt: 0,
-    totalInceptionContrib: 100000,
+    totalInceptionContrib: Math.max(100000, audit?.lifetime?.totalContributions || 0),
   };
 
   const twoPct = 0.02 * (Number(q.totalInceptionContrib) || 0);

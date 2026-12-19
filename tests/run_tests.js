@@ -1,10 +1,17 @@
-import { evaluateCompliance, createDefaultState } from '../src/engine/calculator.js';
+import { evaluateCompliance, createDefaultState, normalizeState } from '../src/engine/calculator.js';
 import { PRESETS } from '../src/engine/presets.js';
 import {
   buildGeminiRequest,
   extractTextFromInteractionResponse,
+  mergeExtractedAdjustments,
   normalizeAiExtraction,
+  parseDocxXmlToText,
+  parseXlsxSharedStrings,
+  parseXlsxSheetXmlToTsv,
 } from '../src/io/aiImporter.js';
+import { exportLedgerCsv, parseSheetCsvIntoRows } from '../src/io/storage.js';
+
+const log = typeof print === 'function' ? print : console.log;
 
 let passed = 0;
 let failed = 0;
@@ -12,10 +19,10 @@ let failed = 0;
 function assert(condition, msg) {
   if (condition) {
     passed++;
-    print(`  ✓ ${msg}`);
+    log(`  ✓ ${msg}`);
   } else {
     failed++;
-    print(`  ✗ FAIL: ${msg}`);
+    log(`  ✗ FAIL: ${msg}`);
   }
 }
 
@@ -24,7 +31,7 @@ function assertClose(actual, expected, msg, eps = 1e-6) {
 }
 
 function testGroup(title, fn) {
-  print(`\n[${title}]`);
+  log(`\n[${title}]`);
   fn();
 }
 
@@ -164,12 +171,16 @@ testGroup('8. Unusual Grant 4-Factor Test', () => {
   assertClose(ok.exclusions.unusualGrants, 500000, 'Qualified Unusual Grant excluded ($500,000)');
   assertClose(ok.partII.line11, 50000, 'Part II denominator excludes qualified unusual grant ($50,000)');
   assertClose(ok.partII.line14, 1.0, 'Part II public support remains 100%');
+  assert(ok.rows[0].isSubstantialContributor === false, 'Qualified Unusual Grant does NOT trigger Substantial Contributor');
+  assert(ok.rows[0].isDisqualifiedPerson === false, 'Qualified Unusual Grant does NOT trigger Disqualified Person');
 
   // Now fail 1 factor -> reclassified as Donation!
   s.rows[0].unusualGrantCriteria.unusualAndUnexpected = false;
   const bad = evaluateCompliance(s);
   assertClose(bad.exclusions.unusualGrants, 0, 'Disqualified unusual grant no longer excluded');
   assertClose(bad.partII.line11, 550000, 'Disqualified unusual grant enters denominator ($550,000)');
+  assert(bad.rows[0].isSubstantialContributor === true, 'Disqualified unusual grant falls back to Donation & triggers SC');
+  assert(bad.rows[0].isDisqualifiedPerson === true, 'Disqualified unusual grant triggers Disqualified Person');
   assert(bad.alerts.some((a) => a.code === 'UNUSUAL_GRANT_DISQUALIFIED'), 'Emits unusual grant disqualification warning');
 });
 
@@ -323,9 +334,165 @@ testGroup('12. AI Worksheet Importer (Interactions API v1 & Normalizer)', () => 
   assert(norm.warnings.length === 2, 'Appends fallback type warning while preserving model warnings');
 });
 
-print(`\n========================================`);
-print(`Total Passed: ${passed} | Failed: ${failed}`);
-print(`========================================`);
+// 13. Gross Receipts Keep lifetimeGiving = 0 (Not Coerced to 5-Yr Total)
+testGroup('13. Gross Receipts Preserve lifetimeGiving = 0', () => {
+  const s = PRESETS.find((p) => p.id === 'fee_service_509a2').build();
+  const res = evaluateCompliance(s);
+  const admRow = res.rows.find((r) => r.id === 'r1');
+  const contractRow = res.rows.find((r) => r.id === 'r2');
+  assertClose(admRow.lifetimeGiving, 0, 'General Public Admissions lifetimeGiving stays 0');
+  assertClose(contractRow.lifetimeGiving, 0, 'Gov Service Contract lifetimeGiving stays 0');
+  const normS = normalizeState(s);
+  assertClose(normS.rows[0].lifetimeGiving, 0, 'normalizeState preserves lifetimeGiving = 0 on gross receipts');
+});
+
+// 14. Group-Aware Part II Preview & Duplicate-Payor Part III Line 7b Preview
+testGroup('14. Group-Aware Ledger Row Diagnostics', () => {
+  const s = createDefaultState();
+  // Total Part II denom = 100,000 -> 2% cap = 2,000
+  // Spouse A gives $1,500, Spouse B gives $1,500 (combined $3,000 -> group excess = $1,000)
+  s.rows = [
+    { id: 'a', name: 'Donor A', type: 'donation', attributionGroup: 'Pair X', years: [1500, 0, 0, 0, 0], lifetimeGiving: 1500 },
+    { id: 'b', name: 'Donor B', type: 'donation', attributionGroup: 'Pair X', years: [1500, 0, 0, 0, 0], lifetimeGiving: 1500 },
+    { id: 'p', name: 'Small Public', type: 'small_dollar_public', years: [97000, 0, 0, 0, 0], lifetimeGiving: 97000 },
+    { id: 'f1', name: 'Acme Corp', type: 'program_fee', years: [4000, 0, 0, 0, 0], lifetimeGiving: 0 },
+    { id: 'f2', name: 'Acme Corp', type: 'program_fee', years: [4000, 0, 0, 0, 0], lifetimeGiving: 0 },
+  ];
+  const res = evaluateCompliance(s);
+  const rowA = res.rows.find((r) => r.id === 'a');
+  const rowB = res.rows.find((r) => r.id === 'b');
+  assertClose(res.partII.line5, 1000, 'Part II Line 5 strips $1,000 group excess');
+  assertClose(rowA.partIIGroupExcess, 1000, 'Row A reports $1,000 group excess (not $0)');
+  assertClose(rowB.partIIGroupExcess, 1000, 'Row B reports $1,000 group excess (not $0)');
+  assert(rowA.partIIGroupMemberCount === 2, 'Row A reports 2 group members');
+
+  // Acme Corp paid $4,000 + $4,000 = $8,000 in Year 1; cap = $5,000 -> excess = $3,000
+  const fee1 = res.rows.find((r) => r.id === 'f1');
+  assertClose(res.partIII.line7b, 3000, 'Part III Line 7b strips $3,000 aggregated payor excess');
+  assertClose(fee1.partIIIPayorTotalExcess, 3000, 'Duplicate payor row reports $3,000 payor excess');
+  assert(fee1.partIIIPayorRowCount === 2, 'Duplicate payor row reports 2 payor rows');
+});
+
+// 15. State College Endowment (§ 170(b)(1)(A)(iv)) Requires Part II
+testGroup('15. State College Endowment (§ 170(b)(1)(A)(iv)) Requires Part II', () => {
+  const s = createDefaultState();
+  s.org.partICategory = 'college_endowment';
+  s.rows = [
+    { id: 'd1', name: 'Mega Donor', type: 'donation', years: [95000, 0, 0, 0, 0], lifetimeGiving: 95000 },
+    { id: 'p1', name: 'Public', type: 'small_dollar_public', years: [5000, 0, 0, 0, 0], lifetimeGiving: 5000 },
+  ];
+  const failRes = evaluateCompliance(s);
+  assert(failRes.master.status === 'PRIVATE_FOUNDATION', 'Failing Part II endowment does NOT auto-qualify under Part I');
+  assert(failRes.alerts.some((a) => a.code === 'COLLEGE_ENDOWMENT_PART_II_REQUIRED'), 'Emits Part I Line 5 Part II requirement warning');
+
+  s.rows[1].years = [95000, 0, 0, 0, 0];
+  s.rows[1].lifetimeGiving = 95000;
+  const passRes = evaluateCompliance(s);
+  assert(passRes.master.status === 'PUBLIC_CHARITY_509A1', 'Passing Part II endowment qualifies under § 509(a)(1)');
+  assert(passRes.master.citation.includes('170(b)(1)(A)(iv)'), 'Master citation references § 170(b)(1)(A)(iv)');
+});
+
+// 16. Spousal vs. Non-Spousal Substantial Contributor Pooling (§ 507(d)(2)(B)(ii))
+testGroup('16. Spousal vs. Non-Spousal SC Aggregation (§ 507(d)(2)(B)(ii))', () => {
+  const s = createDefaultState();
+  s.rows = [
+    { id: 'm1', name: 'Parent', type: 'donation', attributionGroup: 'Lin Family', isSpouse: false, years: [4000, 0, 0, 0, 0], lifetimeGiving: 4000 },
+    { id: 'm2', name: 'Adult Child', type: 'donation', attributionGroup: 'Lin Family', isSpouse: false, years: [4000, 0, 0, 0, 0], lifetimeGiving: 4000 },
+    { id: 'pub', name: 'Public', type: 'small_dollar_public', years: [92000, 0, 0, 0, 0], lifetimeGiving: 92000 },
+  ];
+  const nonSpouseRes = evaluateCompliance(s);
+  assert(nonSpouseRes.rows[0].isSubstantialContributor === false, 'Non-spouse parent ($4k) does NOT pool with child ($4k) to become SC');
+  assert(nonSpouseRes.rows[0].isDisqualifiedPerson === false, 'Non-spouse family group stays Non-DQ when no member crossed $5k');
+  assert(nonSpouseRes.alerts.some((a) => a.code === 'GROUP_SPOUSE_SC_ADVISORY'), 'Emits spousal aggregation advisory when combined group exceeds $5k & 2%');
+
+  // Now mark both as Spouse Pair + add controlled LLC in same attribution group
+  s.rows[0].isSpouse = true;
+  s.rows[1].isSpouse = true;
+  s.rows.push({ id: 'llc', name: 'Lin LLC', type: 'program_fee', attributionGroup: 'Lin Family', years: [10000, 0, 0, 0, 0], lifetimeGiving: 0 });
+  const spouseRes = evaluateCompliance(s);
+  assert(spouseRes.rows[0].isSubstantialContributor === true, 'Spouse pair ($4k + $4k = $8k > $5k & > 2%) triggers SC');
+  assert(spouseRes.rows[1].isSubstantialContributor === true, 'Second spouse triggers SC via § 507(d)(2)(B)(ii)');
+  assert(spouseRes.rows[3].isDisqualifiedPerson === true, 'Controlled LLC in same group inherits DQ status');
+});
+
+// 17. Schedule A Part II Line 17b (Prior-Year 10% F&C Safe Harbor)
+testGroup('17. Schedule A Part II Line 17b (Prior-Year 10% F&C Safe Harbor)', () => {
+  const s = createDefaultState();
+  s.org.priorYearPartIIPct = 0.15;
+  s.org.priorYearPartIIFcMet = true;
+  s.rows = [
+    { id: 'd', name: 'Major Donor', type: 'donation', years: [95000, 0, 0, 0, 0], lifetimeGiving: 95000 },
+    { id: 'p', name: 'Public', type: 'small_dollar_public', years: [5000, 0, 0, 0, 0], lifetimeGiving: 5000 },
+  ];
+  const res = evaluateCompliance(s);
+  assert(res.partII.line17bMet === true, 'Part II Line 17b safe harbor triggered');
+  assert(res.master.status === 'PUBLIC_CHARITY_PRIOR_YEAR_SAFE_HARBOR', 'Line 17b preserves Public Charity for 1 grace year');
+  assert(res.master.citation.includes('Line 17b'), 'Master citation cites Part II Line 17b');
+  assert(res.alerts.some((a) => a.code === 'TIPPING_GRACE_PERIOD_WARNING'), 'Emits tipping warning for Line 17b grace year');
+});
+
+// 18. State Normalization, CSV Round-Trip/Formula Neutralization & AI Office Parsers
+testGroup('18. State Normalization, CSV Safety & AI Helpers', () => {
+  // Partial legacy JSON missing adjustments and factsAndCircumstances
+  const norm = normalizeState({ org: { name: 'Legacy Org', taxYear: 2025 }, rows: [], _dqChecker: { role: 'officer_director' } });
+  assert(Array.isArray(norm.adjustments.investmentIncome) && norm.adjustments.investmentIncome.length === 5, 'normalizeState fills missing adjustments');
+  assert(norm.factsAndCircumstances.continuousPublicProgram === false, 'normalizeState fills missing F&C defaults');
+  assert(!Object.prototype.hasOwnProperty.call(norm, '_dqChecker'), 'normalizeState strips transient _dqChecker UI state');
+
+  // CSV export formula injection neutralization + full round-trip
+  const s = createDefaultState();
+  s.rows = [
+    {
+      id: 'c1',
+      name: '=HYPERLINK("http://evil")',
+      type: 'unusual_grant',
+      isInsider: false,
+      priorSubstantialContributor: false,
+      terminated507d2C: true,
+      isSpouse: true,
+      attributionGroup: 'Test Group',
+      years: [0, 0, 50000, 0, 0],
+      lifetimeGiving: 50000,
+      unusualGrantCriteria: { disinterestedParty: true, attractedByPublicNature: true, unusualAndUnexpected: false, adverseImpactIfIncluded: true },
+    },
+    {
+      id: 'c2',
+      name: 'Ticket Buyers',
+      type: 'small_dollar_program_fee',
+      years: [1000, 2000, 3000, 4000, 5000],
+      lifetimeGiving: 0,
+    },
+  ];
+  const audit = evaluateCompliance(s);
+  const csv = exportLedgerCsv(audit);
+  assert(csv.includes(`"'=HYPERLINK(""http://evil"")"`), 'CSV export neutralizes leading "=" formula injection');
+  const reimported = parseSheetCsvIntoRows(csv);
+  assert(reimported.length === 2, 'CSV re-imports both rows');
+  assert(reimported[0].terminated507d2C === true, 'CSV round-trips 10-Yr Relief flag');
+  assert(reimported[0].isSpouse === true, 'CSV round-trips Spouse Pair flag');
+  assert(reimported[0].unusualGrantCriteria?.unusualAndUnexpected === false, 'CSV round-trips Unusual Grant 4-factor criteria');
+  assertClose(reimported[1].lifetimeGiving, 0, 'CSV import keeps gross receipt lifetimeGiving at 0');
+
+  // mergeExtractedAdjustments preserves existing non-zero adjustments when extraction has zeros
+  const existingAdj = { investmentIncome: [100, 200, 300, 400, 500], ubtiPartII: [0, 0, 0, 0, 0] };
+  const extractedAdj = { investmentIncome: [0, 0, 0, 0, 0], ubtiPartII: [50, 0, 0, 0, 0] };
+  const merged = mergeExtractedAdjustments(existingAdj, extractedAdj, false);
+  assertClose(merged.investmentIncome[0], 100, 'mergeExtractedAdjustments preserves existing investmentIncome when extracted is all zeros');
+  assertClose(merged.ubtiPartII[0], 50, 'mergeExtractedAdjustments applies non-zero extracted ubtiPartII');
+  const overwritten = mergeExtractedAdjustments(existingAdj, extractedAdj, true);
+  assertClose(overwritten.investmentIncome[0], 0, 'mergeExtractedAdjustments overwrites with zeros when explicitly requested');
+
+  // Office XML text parsers
+  const docxText = parseDocxXmlToText('<w:document><w:body><w:p><w:r><w:t>Donor A &amp; Co</w:t></w:r></w:p><w:tr><w:tc><w:t>2026</w:t></w:tc><w:tc><w:t>5000</w:t></w:tc></w:tr></w:body></w:document>');
+  assert(docxText.includes('Donor A & Co') && docxText.includes('2026\t5000'), 'parseDocxXmlToText decodes entities and preserves table cells');
+  const shared = parseXlsxSharedStrings('<sst><si><t>Donor</t></si><si><t>Alice</t></si></sst>');
+  const tsv = parseXlsxSheetXmlToTsv('<worksheet><sheetData><row><c r="A1" t="s"><v>0</v></c><c r="C1"><v>2026</v></c></row><row><c r="A2" t="s"><v>1</v></c><c r="C2"><v>7500</v></c></row></sheetData></worksheet>', shared);
+  assert(tsv === 'Donor\t\t2026\nAlice\t\t7500', 'parseXlsxSheetXmlToTsv resolves shared strings and preserves sparse column alignment');
+});
+
+log(`\n========================================`);
+log(`Total Passed: ${passed} | Failed: ${failed}`);
+log(`========================================`);
 if (failed > 0) {
   throw new Error(`${failed} unit test(s) failed`);
 }

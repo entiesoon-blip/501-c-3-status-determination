@@ -32,7 +32,7 @@ export function renderIntake(state) {
                 `<option value="${escapeHtml(c.id)}" ${org.partICategory === c.id ? 'selected' : ''}>${escapeHtml(c.label)} — ${escapeHtml(c.citation)}</option>`
             ).join('')}
           </select>
-          <span class="field-help">Churches, schools, hospitals, governmental units, § 509(a)(3) supporting orgs, and § 509(a)(4) orgs bypass the public support tests.</span>
+          <span class="field-help">Churches, schools, hospitals, governmental units, § 509(a)(3) supporting orgs, and § 509(a)(4) orgs bypass the public support tests. State college endowments (§ 170(b)(1)(A)(iv), Part I Line 5) must still complete Part II.</span>
         </div>
       </div>
     </section>
@@ -59,7 +59,11 @@ export function renderIntake(state) {
         <div class="field">
           <label for="prior-p2">Prior-Year Schedule A, Part II Public Support % (Line 15)</label>
           <input type="number" id="prior-p2" data-org-pct="priorYearPartIIPct" step="0.01" min="0" max="100" value="${((Number(org.priorYearPartIIPct) || 0) * 100).toFixed(2)}" />
-          <span class="field-help">Enter percentage (e.g., 35.20 for 35.20%). If ≥ 33.33% last year, preserves § 509(a)(1) status for 1 grace year. Current: ${fmtPct(org.priorYearPartIIPct)}</span>
+          <span class="field-help">Enter percentage (e.g., 35.20 for 35.20%). If ≥ 33.33% last year, preserves § 509(a)(1) status for 1 grace year (Line 16b). Current: ${fmtPct(org.priorYearPartIIPct)}</span>
+          <label class="mini-check" style="margin-top:4px;">
+            <input type="checkbox" data-org-bool="priorYearPartIIFcMet" ${org.priorYearPartIIFcMet ? 'checked' : ''} />
+            Prior year qualified under 10% Facts &amp; Circumstances (Part II, Line 17b safe harbor if Line 15 ≥ 10%)
+          </label>
         </div>
 
         <div class="field">

@@ -50,9 +50,10 @@ export const PART_I_CATEGORIES = [
     id: 'college_endowment',
     label: 'State College or University Endowment Organization',
     citation: 'IRC § 509(a)(1) & § 170(b)(1)(A)(iv)',
-    scheduleALine: 'Part I, Line 5',
-    automatic: true,
-    note: 'Organizations under § 170(b)(1)(A)(iv) also complete Part II support schedule.',
+    scheduleALine: 'Part I, Line 5 (Complete Part II)',
+    automatic: false,
+    requiresPartII: true,
+    note: 'Organizations under § 170(b)(1)(A)(iv) are NOT exempt from public support testing and must complete Schedule A, Part II.',
   },
   {
     id: 'gov_unit',
@@ -205,7 +206,7 @@ export const REVENUE_TYPES = {
     sheetLabel: 'Unusual Grant',
     kind: 'unusual_grant',
     subjectToPartIICap: false,
-    eligibleForSC: true, // if disqualified from unusual grant status, it falls back to donation
+    eligibleForSC: false, // Qualified unusual grants do not trigger SC; if disqualified, calculator reclassifies to 'donation' (eligibleForSC: true).
     help: 'Excluded from both numerator and denominator in Parts II & III ONLY if all 4 regulatory criteria are met; otherwise treated as a standard donation.',
   },
 };

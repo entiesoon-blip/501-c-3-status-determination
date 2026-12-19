@@ -6,6 +6,17 @@ function sumArr(arr) {
   return (arr || []).reduce((a, b) => a + (Number(b) || 0), 0);
 }
 
+function getReferrerHint() {
+  try {
+    if (typeof window !== 'undefined' && window.location && window.location.origin && window.location.origin !== 'null') {
+      return `${window.location.origin}/*`;
+    }
+  } catch (_) {
+    // Ignore
+  }
+  return 'https://your-site.github.io/*';
+}
+
 export function renderAiImport(state, aiSession) {
   const {
     apiKey,
@@ -19,9 +30,19 @@ export function renderAiImport(state, aiSession) {
     loading,
     error,
     preview,
+    applyAdjustments = true,
+    overwriteAdjustmentsWithZeros = false,
   } = aiSession;
 
   const selectedCount = preview ? preview.rows.filter((r) => r.selected).length : 0;
+  const referrerHint = getReferrerHint();
+  const revTypeList = Object.values(REVENUE_TYPES);
+  const previewYears = preview
+    ? [0, 1, 2, 3, 4].map((i) => preview.taxYear - 4 + i)
+    : [];
+  const hasNonZeroExtractedAdj = preview
+    ? Object.values(preview.adjustments || {}).some((arr) => sumArr(arr) > 0)
+    : false;
 
   return `
     <section class="card">
@@ -37,7 +58,7 @@ export function renderAiImport(state, aiSession) {
         <div class="alert-title">API Key Safety &amp; Donor Privacy</div>
         <div class="alert-detail">
           Your API key is <strong>never</strong> stored in GitHub or sent anywhere except Google’s Gemini API (<code>generativelanguage.googleapis.com</code>) with <code>store: false</code>.
-          Get a key at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a> and optionally restrict it to <code>https://entiesoon-blip.github.io/*</code>.
+          Get a key at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a> and optionally restrict it to <code>${escapeHtml(referrerHint)}</code>.
           <em>Note:</em> Under Google AI Studio terms, free-tier API keys may allow Google to use prompts for product improvement while paid-tier keys do not—consider coding donor names if using a free-tier key.
         </div>
       </div>
@@ -89,16 +110,16 @@ export function renderAiImport(state, aiSession) {
 
       <div class="form-grid" style="margin-bottom:14px;">
         <div class="field">
-          <label for="ai-file-input">Upload Any Worksheet or Report (Max 15 MB)</label>
-          <div class="ai-dropzone">
+          <label for="ai-file-input">Upload or Drag &amp; Drop Worksheet / Report (Max 15 MB)</label>
+          <div class="ai-dropzone" id="ai-dropzone">
             <input type="file" id="ai-file-input" accept=".csv,.tsv,.txt,.xlsx,.pdf,.docx,.png,.jpg,.jpeg,.webp" />
             ${
               filePayload
                 ? `<div class="ai-file-chip">
-                    <span><strong>Selected:</strong> ${escapeHtml(filePayload.name)} (${Math.max(1, Math.round(filePayload.size / 1024))} KB)</span>
+                    <span><strong>Selected:</strong> ${escapeHtml(filePayload.name)} (${Math.max(1, Math.round(filePayload.size / 1024))} KB${filePayload.extractedLocally ? ' • parsed locally' : ''})</span>
                     <button type="button" class="btn btn-danger-ghost btn-sm" data-ai-action="clear-file">✕ Remove</button>
                   </div>`
-                : `<div class="field-help">Supports QuickBooks/CRM CSVs, Excel (.xlsx), Form 990 PDFs, Word (.docx), or table screenshots.</div>`
+                : `<div class="field-help">Drop a file here or browse — supports QuickBooks/CRM CSVs, Excel (.xlsx), Form 990 PDFs, Word (.docx), or table screenshots.</div>`
             }
           </div>
         </div>
@@ -122,7 +143,12 @@ export function renderAiImport(state, aiSession) {
         <button type="button" class="btn btn-primary" data-ai-action="analyze" ${loading ? 'disabled' : ''}>
           ${loading ? 'Analyzing Worksheet with Gemini…' : 'Analyze Worksheet with Gemini'}
         </button>
-        ${loading ? `<span class="field-help">Parsing columns, classifying revenue types, and building preview…</span>` : ''}
+        ${
+          loading
+            ? `<button type="button" class="btn btn-secondary btn-sm" data-ai-action="cancel-analyze">Cancel</button>
+               <span class="field-help">Parsing columns, classifying revenue types, and building preview…</span>`
+            : ''
+        }
       </div>
     </section>
 
@@ -158,14 +184,15 @@ export function renderAiImport(state, aiSession) {
         }
 
         <div class="table-wrap" style="margin-bottom:14px;">
-          <table>
+          <table class="ledger-table">
             <thead>
               <tr>
                 <th>Include</th>
                 <th>Source / Contributor</th>
-                <th>Suggested Revenue Type</th>
-                <th>Group</th>
+                <th>Revenue Type (Editable)</th>
+                <th>Group (Editable)</th>
                 <th>Insider</th>
+                ${previewYears.map((yr) => `<th class="th-num">${yr}</th>`).join('')}
                 <th class="th-num">5-Yr Total</th>
                 <th class="th-num">Lifetime</th>
                 <th>Confidence &amp; Rationale</th>
@@ -174,10 +201,10 @@ export function renderAiImport(state, aiSession) {
             <tbody>
               ${
                 preview.rows.length === 0
-                  ? `<tr><td colspan="8" style="text-align:center;color:#526071;">No donor or payor rows were extracted.</td></tr>`
+                  ? `<tr><td colspan="13" style="text-align:center;color:#526071;">No donor or payor rows were extracted.</td></tr>`
                   : preview.rows
                       .map((r, idx) => {
-                        const typeLabel = REVENUE_TYPES[r.type]?.shortLabel || r.type;
+                        const isGrossReceipt = REVENUE_TYPES[r.type]?.kind === 'gross_receipt';
                         const confClass =
                           r.confidence === 'high'
                             ? 'badge-success'
@@ -187,14 +214,28 @@ export function renderAiImport(state, aiSession) {
                         return `
                         <tr>
                           <td>
-                            <input type="checkbox" data-ai-toggle-row="${idx}" ${r.selected ? 'checked' : ''} />
+                            <input type="checkbox" data-ai-toggle-row="${idx}" ${r.selected ? 'checked' : ''} aria-label="Include ${escapeHtml(r.name)}" />
                           </td>
                           <td><strong>${escapeHtml(r.name)}</strong></td>
-                          <td>${escapeHtml(typeLabel)}</td>
-                          <td>${escapeHtml(r.attributionGroup || '—')}</td>
+                          <td>
+                            <select data-ai-row-field="type" data-ai-row-idx="${idx}" style="min-width:170px;">
+                              ${revTypeList
+                                .map(
+                                  (rt) =>
+                                    `<option value="${escapeHtml(rt.id)}" ${r.type === rt.id ? 'selected' : ''}>${escapeHtml(rt.shortLabel)}</option>`
+                                )
+                                .join('')}
+                            </select>
+                          </td>
+                          <td>
+                            <input type="text" data-ai-row-field="attributionGroup" data-ai-row-idx="${idx}" value="${escapeHtml(r.attributionGroup || '')}" placeholder="Group" style="min-width:110px;" />
+                          </td>
                           <td>${r.isInsider ? '<span class="badge badge-danger">Insider</span>' : 'No'}</td>
-                          <td class="td-num">${fmtMoney(r.fiveYearTotal)}</td>
-                          <td class="td-num">${fmtMoney(r.lifetimeGiving)}</td>
+                          ${[0, 1, 2, 3, 4]
+                            .map((yi) => `<td class="td-num">${fmtMoney(r.years?.[yi] || 0)}</td>`)
+                            .join('')}
+                          <td class="td-num"><strong>${fmtMoney(r.fiveYearTotal)}</strong></td>
+                          <td class="td-num">${isGrossReceipt ? '<span class="field-help">N/A</span>' : fmtMoney(r.lifetimeGiving)}</td>
                           <td>
                             <span class="badge ${confClass}" style="margin-right:5px;">${escapeHtml(r.confidence)}</span>
                             <span class="field-help">${escapeHtml(r.rationale)}</span>
@@ -208,11 +249,26 @@ export function renderAiImport(state, aiSession) {
           </table>
         </div>
 
+        <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:space-between;margin-bottom:8px;">
+          <div class="ledger-row-flags">
+            <label class="mini-check">
+              <input type="checkbox" data-ai-bool="applyAdjustments" ${applyAdjustments ? 'checked' : ''} />
+              Apply non-zero extracted adjustments (Investment, UBTI, Tax Rev, Cap Gains)
+            </label>
+            <label class="mini-check" title="If unchecked, zero values in the extraction will NOT wipe out adjustments you already entered">
+              <input type="checkbox" data-ai-bool="overwriteAdjustmentsWithZeros" ${overwriteAdjustmentsWithZeros ? 'checked' : ''} ${!applyAdjustments ? 'disabled' : ''} />
+              Overwrite existing adjustments with zeros when replacing
+            </label>
+          </div>
+          ${!hasNonZeroExtractedAdj ? `<span class="field-help">No non-ledger income detected in upload — existing adjustments will be preserved unless overwrite is checked.</span>` : ''}
+        </div>
+
         <div class="field-help">
           Extracted non-ledger totals — Investment Income: <strong>${fmtMoney(sumArr(preview.adjustments.investmentIncome))}</strong> •
           Part II Ln 9 UBTI: <strong>${fmtMoney(sumArr(preview.adjustments.ubtiPartII))}</strong> •
           Part III Ln 10b UBTI: <strong>${fmtMoney(sumArr(preview.adjustments.ubtiPartIII))}</strong> •
           Tax Revenues: <strong>${fmtMoney(sumArr(preview.adjustments.taxRevenues))}</strong> •
+          Other Income: <strong>${fmtMoney(sumArr(preview.adjustments.otherIncome))}</strong> •
           Capital Gains: <strong>${fmtMoney(sumArr(preview.adjustments.capitalGains))}</strong>
         </div>
       </section>

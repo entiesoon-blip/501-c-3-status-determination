@@ -1,9 +1,11 @@
 import { REVENUE_TYPES, UNUSUAL_GRANT_CRITERIA } from '../engine/constants.js';
 import { escapeHtml, fmtMoney } from './format.js';
 
-export function renderLedger(state, audit) {
+export function renderLedger(state, audit, uiOpts = {}) {
   const { org } = state;
   const { lifetime, partII } = audit;
+  const searchQuery = String(uiOpts.ledgerSearch || '').trim().toLowerCase();
+  const grantGuideOpen = Boolean(uiOpts.grantGuideOpen);
   const yearHeaders = [0, 1, 2, 3, 4].map(
     (i) => `Yr ${i + 1} (${Number(org.taxYear) - 4 + i})`
   );
@@ -18,6 +20,14 @@ export function renderLedger(state, audit) {
     grp.items.push(rt);
   }
 
+  const indexedRows = audit.rows.map((r, idx) => ({ r, idx }));
+  const filteredRows = searchQuery
+    ? indexedRows.filter(({ r }) => {
+        const hay = `${r.name} ${r.attributionGroup} ${r.typeMeta.label} ${r.typeMeta.shortLabel}`.toLowerCase();
+        return hay.includes(searchQuery);
+      })
+    : indexedRows;
+
   return `
     <section class="card">
       <div class="card-header">
@@ -28,10 +38,17 @@ export function renderLedger(state, audit) {
             Lifetime § 507(d)(2) Benchmark (2% of ${fmtMoney(lifetime.totalContributions)}): <strong class="num">${fmtMoney(lifetime.twoPercentBenchmark)}</strong> (must also exceed $5,000)
           </p>
         </div>
-        <button type="button" class="btn btn-primary btn-sm" data-action="add-row">+ Add Contributor / Payor</button>
+        <div class="btn-group" style="align-items:center;">
+          ${
+            audit.rows.length > 3
+              ? `<input type="search" id="ledger-search-input" data-ui-field="ledgerSearch" value="${escapeHtml(uiOpts.ledgerSearch || '')}" placeholder="Filter rows…" style="width:190px;padding:5px 9px;font-size:12.5px;" aria-label="Filter contributor and payor rows" />`
+              : ''
+          }
+          <button type="button" class="btn btn-primary btn-sm" data-action="add-row">+ Add Contributor / Payor</button>
+        </div>
       </div>
 
-      <details class="grant-guide-panel">
+      <details class="grant-guide-panel" id="grant-guide-details" ${grantGuideOpen ? 'open' : ''}>
         <summary>
           <span>Which Grant Option Should I Choose? (Public Charity Box 7 vs. Box 10/12, Private Foundations &amp; Earmarked Pass-Throughs)</span>
         </summary>
@@ -86,11 +103,16 @@ export function renderLedger(state, audit) {
         ${
           audit.rows.length === 0
             ? `<div class="ledger-empty">No rows yet. Click "+ Add Contributor / Payor" or use the AI Worksheet Importer.</div>`
-            : audit.rows
-                .map((r, idx) => {
+            : filteredRows.length === 0
+            ? `<div class="ledger-empty">No rows match "${escapeHtml(uiOpts.ledgerSearch || '')}".</div>`
+            : filteredRows
+                .map(({ r, idx }) => {
                   const rowState = state.rows[idx];
+                  const isGrossReceipt = r.typeMeta.kind === 'gross_receipt';
                   const showEarmark = r.rawType === 'gov_grant' || r.rawType === 'pc_170_grant';
                   const showUG = r.rawType === 'unusual_grant';
+                  const showSpouse =
+                    Boolean((rowState.attributionGroup || '').trim()) && r.typeMeta.eligibleForSC;
 
                   const dqBadge = r.isDisqualifiedPerson
                     ? `<span class="badge badge-danger" title="100% excluded from Part III Line 7a">DQ Person (§ 4946)</span>`
@@ -101,30 +123,34 @@ export function renderLedger(state, audit) {
                     : '';
 
                   const excessBits = [];
-                  if (r.partIIExcessPreview > 0) {
-                    excessBits.push(`Part II Excess: ${fmtMoney(r.partIIExcessPreview)}`);
+                  if (r.partIIGroupExcess > 0) {
+                    if (r.partIIGroupMemberCount > 1) {
+                      excessBits.push(
+                        `Group Part II Excess: ${fmtMoney(r.partIIGroupExcess)} (${r.partIIGroupMemberCount} rows)`
+                      );
+                    } else {
+                      excessBits.push(`Part II Excess: ${fmtMoney(r.partIIExcessPreview)}`);
+                    }
                   }
                   if (r.partIIIExcluded7a > 0) {
                     excessBits.push(`Part III Ln 7a: ${fmtMoney(r.partIIIExcluded7a)}`);
                   }
-                  if (r.partIIIExcluded7b > 0) {
-                    excessBits.push(`Part III Ln 7b: ${fmtMoney(r.partIIIExcluded7b)}`);
+                  if (r.partIIIPayorTotalExcess > 0) {
+                    if (r.partIIIPayorRowCount > 1) {
+                      excessBits.push(
+                        `Payor Part III Ln 7b: ${fmtMoney(r.partIIIPayorTotalExcess)} (${r.partIIIPayorRowCount} rows)`
+                      );
+                    } else {
+                      excessBits.push(`Part III Ln 7b: ${fmtMoney(r.partIIIExcluded7b)}`);
+                    }
                   }
                   if (r.unusualGrantDisqualified) {
                     excessBits.push('Unusual Grant Failed 4-Factor Test');
+                  } else if (r.effectiveType === 'unusual_grant') {
+                    excessBits.push('Excluded as Qualified Unusual Grant');
                   }
 
-                  const revenueGroups = [];
-  for (const rt of Object.values(REVENUE_TYPES)) {
-    let grp = revenueGroups.find((g) => g.label === rt.group);
-    if (!grp) {
-      grp = { label: rt.group, items: [] };
-      revenueGroups.push(grp);
-    }
-    grp.items.push(rt);
-  }
-
-  return `
+                  return `
                     <article class="ledger-item" data-row-index="${idx}">
                       <div class="ledger-item-top">
                         <div class="ledger-field">
@@ -180,12 +206,16 @@ export function renderLedger(state, audit) {
 
                         <div class="ledger-field">
                           <label>5-Yr Total</label>
-                          <div class="ledger-total-box num">${fmtMoney(r.fiveYearTotal)}</div>
+                          <div class="ledger-total-box num" id="row-total-${idx}">${fmtMoney(r.fiveYearTotal)}</div>
                         </div>
 
                         <div class="ledger-field">
                           <label for="row-life-${idx}">Lifetime Giving</label>
-                          <input type="number" id="row-life-${idx}" min="0" step="100" data-row-num="lifetimeGiving" data-idx="${idx}" value="${Number(rowState.lifetimeGiving) || 0}" />
+                          ${
+                            isGrossReceipt
+                              ? `<div class="ledger-total-box ledger-na-box" title="Gross receipts / service fees are not contributions under IRC § 507(d)(2)">N/A (Fees)</div>`
+                              : `<input type="number" id="row-life-${idx}" min="0" step="100" data-row-num="lifetimeGiving" data-idx="${idx}" value="${Number(rowState.lifetimeGiving) || 0}" />`
+                          }
                         </div>
                       </div>
 
@@ -216,7 +246,15 @@ export function renderLedger(state, audit) {
                             Prior Substantial Contributor
                           </label>
                           ${
-                            rowState.priorSubstantialContributor || r.isSubstantialContributor
+                            showSpouse
+                              ? `<label class="mini-check" title="IRC § 507(d)(2)(B)(ii): Check on both spouses in the same Attribution Group to pool their lifetime contributions for the $5,000 & 2% Substantial Contributor threshold">
+                                  <input type="checkbox" data-row-bool="isSpouse" data-idx="${idx}" ${rowState.isSpouse ? 'checked' : ''} />
+                                  Spouse Pair (§ 507(d)(2) pool)
+                                </label>`
+                              : ''
+                          }
+                          ${
+                            rowState.priorSubstantialContributor || r.isSubstantialContributor || rowState.terminated507d2C
                               ? `<label class="mini-check" title="IRC § 507(d)(2)(C): 10 yrs zero gifts, zero governance roles, and IRS insignificant determination">
                                   <input type="checkbox" data-row-bool="terminated507d2C" data-idx="${idx}" ${rowState.terminated507d2C ? 'checked' : ''} />
                                   10-Yr Relief

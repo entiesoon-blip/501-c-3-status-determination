@@ -1,0 +1,10 @@
+{
+  "name": "501c3-schedule-a-app",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "description": "100% client-side IRS Form 990 Schedule A Public Charity vs. Private Foundation Compliance Engine",
+  "scripts": {
+    "test": "node tests/run_tests.js"
+  }
+}
